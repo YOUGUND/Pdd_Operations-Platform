@@ -1,0 +1,16 @@
+# 运行数据（数据库里有店铺 token，不要提交）
+data/
+shots/p*/
+*.pyc
+__pycache__/
+.venv/
+.env
+.env.*
+*.pem
+*.key
+vendor/vue.global.js
+node_modules/
+.DS_Store
+Thumbs.db
+*.log
+

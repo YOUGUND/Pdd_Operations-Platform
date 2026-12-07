@@ -1,0 +1,24 @@
+:root {
+  --bg: #f3efe8;
+  --bg-deep: #ebe4d8;
+  --card: #fffcf7;
+  --text: #1c1916;
+  --muted: #7a7268;
+  --line: #e0d8cc;
+  --brand: #c43b28;
+  --brand-dark: #a32f1f;
+  --brand-soft: #f8e6e2;
+  --ink: #14110f;
+  --ok: #0e8f52;
+  --ok-soft: #e4f4eb;
+  --warn: #b87512;
+  --warn-soft: #f8eedc;
+  --danger: #c23434;
+  --danger-soft: #f8e6e6;
+  --sidebar: #161311;
+  --sidebar-text: #c9c0b5;
+  --radius: 12px;
+  --shadow: 0 1px 0 rgba(28, 25, 22, .04), 0 10px 28px rgba(28, 25, 22, .06);
+  --font: "Source Han Sans SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-display: "Source Han Serif SC", "Noto Serif SC", "Songti SC", "SimSun", serif;
+}
