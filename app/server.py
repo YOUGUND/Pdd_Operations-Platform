@@ -413,7 +413,7 @@ class Handler(BaseHTTPRequestHandler):
             ".map": "application/json",
         }
         ctype = mime_map.get(ext) or mimetypes.guess_type(full)[0] or "application/octet-stream"
-        if ctype.startswith("text/") or mime in {"application/javascript", "application/json"}:
+        if ctype.startswith("text/") or ctype in {"application/javascript", "application/json"}:
             ctype += "; charset=utf-8"
         with open(full, "rb") as fh:
             body = fh.read()
