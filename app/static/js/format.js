@@ -1,4 +1,4 @@
-/** 金额/数字/环比格式化 */
+﻿/** 金额/数字/环比格式化 */
 
 export function money(fen, compact = false) {
   const y = (fen || 0) / 100;

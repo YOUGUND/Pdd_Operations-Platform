@@ -1,4 +1,4 @@
-import { ref, computed, onMounted, inject } from '../vue-api.js';
+﻿import { ref, computed, onMounted, inject } from '../vue-api.js';
 import { api } from '../api.js';
 import { state } from '../store.js';
 import { money, num, deltaClass, deltaText } from '../format.js';
@@ -95,7 +95,8 @@ export default {
         const body = {};
         if (state.shop) body.shop = state.shop;
         advice.value = await api('/api/roi-board/advise', { method: 'POST', body: JSON.stringify(body) });
-        toast(advice.value.source === 'agent' ? 'Agent 建议已生成' : '已生成规则建议', 'ok');
+        const src = advice.value.source || '';
+        toast(src.startsWith('agent') ? 'Agent 建议已生成' : '已生成规则建议', 'ok');
       } catch (e) {
         toast(e.message, 'error');
       } finally {
@@ -194,13 +195,14 @@ export default {
     <div class="card" v-if="advice">
       <div class="card-head">
         <h3>运营 Agent 建议</h3>
-        <span class="tag" :class="advice.source === 'agent' ? 'ok' : 'muted'">{{ advice.source === 'agent' ? 'Agent' : (advice.source === 'rules_fallback' ? '规则回退' : '规则建议') }}</span>
+        <span class="tag" :class="(advice.source || '').startsWith('agent') ? 'ok' : 'muted'">{{ (advice.source || '').startsWith('agent') ? (advice.source === 'agent+rag' ? 'Agent+RAG' : 'Agent') : (advice.source === 'rules_fallback' ? '规则回退' : '规则建议') }}</span>
       </div>
       <div class="kpi-sub" style="margin-bottom:8px"><span>{{ advice.summary }}</span></div>
       <div class="roi-metrics">
         <span>本周 <b>{{ advice.week_focus || '—' }}</b></span>
         <span>搜索/场景 <b>{{ advice.search_vs_scene || '—' }}</b></span>
       </div>
+      <p v-if="advice.rag?.titles?.length" class="note" style="margin-top:8px">方法库引用：{{ advice.rag.titles.join('；') }}</p>
       <ul v-if="advice.watchouts?.length" class="small" style="margin:8px 0 0;padding-left:18px;color:var(--warn)">
         <li v-for="w in advice.watchouts" :key="w">{{ w }}</li>
       </ul>

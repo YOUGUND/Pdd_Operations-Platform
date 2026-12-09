@@ -161,7 +161,9 @@ CREATE TABLE IF NOT EXISTS sku_cost (
     source     TEXT NOT NULL DEFAULT 'manual', -- jst / csv / manual
     updated_at TEXT NOT NULL
 );
-CREATE UNIQUE INDEX IF NOT EXISTS idx_sku_cost_code ON sku_cost(shop_id, sku_code);
+-- 同一商品编码可对应多条拼多多链接；唯一键带上 goods_id（0=未绑定）
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sku_cost_shop_code_gid
+    ON sku_cost(IFNULL(shop_id, -1), sku_code, IFNULL(goods_id, 0));
 
 -- 竞品每日快照（价格/销量靠人工或第三方采集登记）
 CREATE TABLE IF NOT EXISTS competitor_daily (
@@ -318,6 +320,18 @@ def migrate(conn: sqlite3.Connection) -> None:
     for table, column, ddl in MIGRATIONS:
         if column not in _columns(conn, table):
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+    # 旧唯一键 (shop_id, sku_code) 会让同编码多链接互相覆盖；换成带 goods_id
+    indexes = {
+        row[1]
+        for row in conn.execute("SELECT type, name FROM sqlite_master WHERE type = 'index'")
+    }
+    if "idx_sku_cost_code" in indexes:
+        conn.execute("DROP INDEX IF EXISTS idx_sku_cost_code")
+    if "idx_sku_cost_shop_code_gid" not in indexes:
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_sku_cost_shop_code_gid "
+            "ON sku_cost(IFNULL(shop_id, -1), sku_code, IFNULL(goods_id, 0))"
+        )
 
 
 def connect() -> sqlite3.Connection:

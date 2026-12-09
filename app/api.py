@@ -356,6 +356,11 @@ def weekly_totals(weeks: int = 8) -> list[dict]:
 
 
 def ad_review(q: dict) -> dict:
+    """推广复盘：成交口径为入库的净交易额；对照商品保本 ROI 看盈亏。"""
+    from . import costing as costing_mod
+    from . import overhead as overhead_mod
+    from . import params as params_mod
+
     start, end = range_params(q, 7)
     shop_id = int(q["shop"]) if str(q.get("shop", "")).isdigit() and int(q.get("shop") or 0) else None
     where, args = " AND date(stat_date) BETWEEN ? AND ? ", [start, end]
@@ -368,18 +373,100 @@ def ad_review(q: dict) -> dict:
             FROM ad_daily WHERE 1=1 {where} GROUP BY plan_id, plan_name ORDER BY cost DESC""",
         args,
     )
+    costs = costing_mod.cost_map()
+    param = params_mod.coerce_rates(params_mod.load())
+    # 文件源里 plan_id = 商品ID；也兼容 goods 表名
+    goods_meta = {
+        int(r["goods_id"]): dict(r)
+        for r in db.query(
+            "SELECT goods_id, goods_name, goods_sn, group_price, price, shop_id FROM goods"
+        )
+    }
+    alloc = overhead_mod.allocation_map(end)
+
     plan_rows = []
     for p in plans:
-        cost, gmv = p["cost"] or 0, p["gmv"] or 0
+        cost, gmv = p["cost"] or 0, p["gmv"] or 0  # gmv 字段已按净交易额入库
+        roi = round(gmv / cost, 2) if cost else 0.0
+        gid = int(p["plan_id"] or 0)
+        meta = goods_meta.get(gid) or {}
+        price = meta.get("group_price") or meta.get("price") or 0
+        cost_row = costs.get(gid)
+        has_cost = bool(cost_row) and bool(price)
+        eco = costing_mod.economics(price, cost_row, param) if has_cost else {
+            "has_cost": False, "margin": 0, "margin_rate": None, "breakeven_roi": None,
+        }
+        sid = meta.get("shop_id")
+        a = alloc.get(sid) or {}
+        true_be = None
+        be = eco.get("breakeven_roi") if has_cost else None
+        if has_cost and be and a.get("has_overhead"):
+            tb = overhead_mod.true_breakeven(price, eco["margin"], a.get("per_unit_fen") or 0)
+            true_be = tb.get("true_breakeven_roi")
+        # 拆开算：货本毛利贡献 / 推广花费 / 推广后净贡献
+        # 净贡献 = 净成交×毛利率 − 花费；可为负，且可能 |净贡献| > 花费（货本倒挂时）
+        est_gross = None
+        est_profit = None
+        if has_cost and eco.get("margin_rate") is not None:
+            est_gross = int(round(gmv * (eco["margin_rate"] / 100.0)))
+            est_profit = int(est_gross - cost)
+        unit_cost = (cost_row["cost_price"] if cost_row else 0) + (
+            cost_row["pack_cost"] if cost_row else 0) + (cost_row["ship_cost"] if cost_row else 0)
+        status = "no_cost"
+        status_label = "缺成本"
+        if has_cost:
+            if cost <= 0:
+                status, status_label = "idle", "无花费"
+            elif not be or (eco.get("margin") or 0) <= 0:
+                status, status_label = "loss", "成本倒挂"
+            elif roi < be:
+                status, status_label = "loss", "亏钱"
+            elif true_be is not None and roi < true_be:
+                status, status_label = "thin", "过单件保本未过真保本"
+            elif roi < (true_be or be) * 1.05:
+                status, status_label = "edge", "贴着保本"
+            else:
+                status, status_label = "profit", "赚钱"
+        # 展示名按商品编码：优先本地 goods_name（入库已用系统商品名称），再回退推广表计划名
+        display_name = meta.get("goods_name") or p["plan_name"] or (str(gid) if gid else "未命名")
+        goods_sn = (meta.get("goods_sn") or "").strip() or None
         plan_rows.append({
-            "plan_id": p["plan_id"], "plan_name": p["plan_name"], "scene": p["scene"],
-            "cost": cost, "gmv": gmv, "roi": round(gmv / cost, 2) if cost else 0.0,
+            "plan_id": p["plan_id"], "plan_name": display_name,
+            "goods_id": gid or None, "goods_sn": goods_sn,
+            "scene": p["scene"],
+            "cost": cost, "gmv": gmv, "net_gmv": gmv, "roi": roi,
+            "breakeven_roi": be, "true_breakeven_roi": true_be,
+            "margin_rate": eco.get("margin_rate") if has_cost else None,
+            "unit_price": price if has_cost else None,
+            "unit_cost": unit_cost if has_cost else None,
+            "cost_sku": (cost_row.get("sku_code") if cost_row else None),
+            "est_gross": est_gross,
+            "est_profit": est_profit,
+            "status": status, "status_label": status_label,
+            "has_cost": has_cost,
             "impression": p["impression"] or 0, "click": p["click"] or 0,
             "ctr": round((p["click"] or 0) / p["impression"] * 100, 2) if p["impression"] else 0.0,
             "cpc": round(cost / p["click"] / 100, 3) if p["click"] else 0.0,
             "order_num": p["order_num"] or 0,
             "cpa": round(cost / p["order_num"] / 100, 2) if p["order_num"] else 0.0,
         })
+
+    buckets = {
+        "loss": [r for r in plan_rows if r["status"] == "loss"],
+        "thin": [r for r in plan_rows if r["status"] in {"thin", "edge"}],
+        "profit": [r for r in plan_rows if r["status"] == "profit"],
+        "no_cost": [r for r in plan_rows if r["status"] == "no_cost"],
+    }
+    pnl = {
+        "loss_cost": sum(r["cost"] for r in buckets["loss"]),
+        "loss_count": len(buckets["loss"]),
+        "thin_count": len(buckets["thin"]),
+        "profit_count": len(buckets["profit"]),
+        "no_cost_count": len(buckets["no_cost"]),
+        "est_profit_total": sum(r["est_profit"] or 0 for r in plan_rows if r["est_profit"] is not None),
+        "est_profit_known": sum(1 for r in plan_rows if r["est_profit"] is not None),
+    }
+
     scenes = {}
     for row in plan_rows:
         key = row["scene"] or "其他"
@@ -395,30 +482,52 @@ def ad_review(q: dict) -> dict:
     summary = ad_metrics(start, end, shop_id)
     suggestions = []
     for row in plan_rows:
-        if row["cost"] < 20000:
+        if row["cost"] < 500:  # 分：低于 5 元略过
             continue
-        if row["roi"] < 2:
-            suggestions.append({"type": "danger", "plan": row["plan_name"],
-                                "text": f"ROI {row['roi']} 偏低（花费 {yuan(row['cost']):,.0f} 元），"
-                                        f"建议下调出价 10%~20% 或收缩人群，观察 2 天。"})
-        elif row["roi"] < 2.5:
-            suggestions.append({"type": "warn", "plan": row["plan_name"],
-                                "text": f"ROI {row['roi']} 接近临界（花费 {yuan(row['cost']):,.0f} 元），"
-                                        f"建议先控预算、筛掉 0 成交关键词，别急着加价。"})
-        elif row["roi"] > 4:
-            suggestions.append({"type": "good", "plan": row["plan_name"],
-                                "text": f"ROI {row['roi']} 表现好，可提高日限额 20% 抢量，注意库存承接。"})
-        if row["ctr"] and row["ctr"] < 1.5:
-            suggestions.append({"type": "warn", "plan": row["plan_name"],
-                                "text": f"点击率仅 {row['ctr']}%，建议换主图/优化关键词相关性。"})
+        be = row["breakeven_roi"]
+        if row["status"] == "loss":
+            gap = f"，保本 {be}" if be else ""
+            suggestions.append({
+                "type": "danger", "plan": row["plan_name"],
+                "text": f"净投产 {row['roi']}{gap}，估算{(row['est_profit'] or 0)/100:.0f} 元，建议先收目标投产或暂停。",
+            })
+        elif row["status"] in {"thin", "edge"}:
+            suggestions.append({
+                "type": "warn", "plan": row["plan_name"],
+                "text": f"净投产 {row['roi']} 贴着保本线，先守、别加投。",
+            })
+        elif row["status"] == "profit" and row["roi"] >= (be or 0) * 1.2 and row["cost"] >= 20000:
+            suggestions.append({
+                "type": "good", "plan": row["plan_name"],
+                "text": f"净投产 {row['roi']} 高于保本，可小步加投，盯库存。",
+            })
+        if row["status"] == "no_cost" and row["cost"] >= 20000:
+            suggestions.append({
+                "type": "warn", "plan": row["plan_name"],
+                "text": "有花费但缺成本，无法判断真亏还是赚，先补商品编码成本。",
+            })
     return {
-        "range": [start, end], "summary": summary, "plans": plan_rows,
+        "range": [start, end],
+        "gmv_basis": "net",  # 净成交额
+        "gmv_basis_label": "净交易额（已扣退）",
+        "summary": summary,
+        "pnl": pnl,
+        "buckets": {
+            "loss": buckets["loss"][:30],
+            "thin": buckets["thin"][:30],
+            "profit": buckets["profit"][:30],
+            "no_cost": buckets["no_cost"][:30],
+        },
+        "plans": plan_rows,
         "scenes": scene_rows, "trend": trend, "suggestions": suggestions,
         "compare": compare_block(start, end, shop_id),
     }
 
 
 def goods_list(q: dict) -> dict:
+    from . import costing as costing_mod
+    from . import params as params_mod
+
     today = datetime.now(CST).date()
     start30 = (today - timedelta(days=29)).isoformat()
     end = today.isoformat()
@@ -426,8 +535,8 @@ def goods_list(q: dict) -> dict:
     shop_id = int(q["shop"]) if str(q.get("shop", "")).isdigit() and int(q.get("shop") or 0) else None
     where, args = " WHERE 1=1 ", []
     if keyword:
-        where += " AND g.goods_name LIKE ?"
-        args.append(f"%{keyword}%")
+        where += " AND (g.goods_name LIKE ? OR g.goods_sn LIKE ? OR CAST(g.goods_id AS TEXT) LIKE ?)"
+        args += [f"%{keyword}%"] * 3
     if shop_id:
         where += " AND g.shop_id = ?"
         args.append(shop_id)
@@ -441,13 +550,37 @@ def goods_list(q: dict) -> dict:
             ORDER BY gmv30 DESC""",
         [start30, end, start30, end] + args,
     )
+    costs = costing_mod.cost_map()
+    param = params_mod.coerce_rates(params_mod.load())
     out = []
     for g in rows:
         daily = (g["qty30"] or 0) / 30.0
         days = round(g["stock"] / daily, 1) if daily > 0 else None
+        gid = g["goods_id"]
+        code = (g["goods_sn"] or "").strip()
+        cost_row = costs.get(gid)
+        price = g["group_price"] or g["price"] or 0
+        eco = costing_mod.economics(price, cost_row, param) if cost_row and price else None
+        match = "缺编码"
+        if code and cost_row:
+            match = "编码对齐" if (cost_row.get("sku_code") or "").strip() == code else "成本已绑"
+        elif code and not cost_row:
+            match = "缺成本"
+        elif cost_row and not code:
+            match = "有成本无编码"
         out.append({
-            "goods_id": g["goods_id"], "goods_name": g["goods_name"], "shop_name": g["shop_name"],
-            "price": g["price"], "group_price": g["group_price"], "stock": g["stock"],
+            "goods_id": gid,
+            "goods_sn": code or None,
+            "goods_name": g["goods_name"],  # 入库时已按商品编码侧名称
+            "cost_sku": (cost_row.get("sku_code") if cost_row else None),
+            "shop_name": g["shop_name"],
+            "price": g["price"], "group_price": g["group_price"],
+            "unit_cost": eco["cost"] if eco else None,
+            "margin": eco["margin"] if eco else None,
+            "margin_rate": eco["margin_rate"] if eco else None,
+            "breakeven_roi": eco["breakeven_roi"] if eco else None,
+            "match_status": match,
+            "stock": g["stock"],
             "sold_quantity": g["sold_quantity"], "is_onsale": bool(g["is_onsale"]),
             "qty30": g["qty30"], "gmv30": g["gmv30"], "daily_sales": round(daily, 1),
             "sell_days": days,
@@ -549,6 +682,9 @@ def settings_get() -> dict:
         })
     logs = [dict(r) for r in db.query("SELECT * FROM sync_logs ORDER BY id DESC LIMIT 20")]
     guard = params_mod.load()
+    from . import file_store as file_store_mod
+    from . import rag as rag_mod
+    rag_mod.ensure_index()
     return {
         "app": {"client_id": mask(cfg["client_id"]), "configured": pdd_api.is_configured(),
                 "redirect_uri": cfg["redirect_uri"], "gateway": cfg["gateway"]},
@@ -560,6 +696,8 @@ def settings_get() -> dict:
                 "base": jst_mod.config()["base"]},
         "llm": {"enabled": bool(guard.get("llm_enabled")), "base_url": guard.get("llm_base_url"),
                 "model": guard.get("llm_model"), "has_key": bool(db.get_config("llm_api_key"))},
+        "rag": rag_mod.stats(),
+        "files": file_store_mod.tree_status(),
         "users": [dict(r) for r in db.query("SELECT id, username, role, created_at, last_login_at FROM users")],
     }
 

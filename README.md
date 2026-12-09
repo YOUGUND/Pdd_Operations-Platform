@@ -11,6 +11,10 @@
 
 纯 Python 标准库 + SQLite。前端为 **Vue 3**（`app/static/js`，无 Node 构建；Vue 可走 CDN 或 `python tools/download_vue.py` 落到本地 vendor）。双击 `启动.bat` → <http://127.0.0.1:8080>。
 
+**方法知识库（RAG）**：`knowledge/` 下的投放方法文档经 SQLite FTS 检索，接入运营 Agent。重建/检索：`python tools/ingest_knowledge.py`；网页入库加 `--url`。
+
+**账号文件夹数据（可不接开放平台）**：`accounts/{账号}/{店铺}/` 下放 `prices.csv`、`订单/`、`推广/`；公用成本在 `accounts/_shared/costs.csv`。登录或设置页「从文件夹刷新」会读入本地库并展示。命令行：`python tools/refresh_files.py`。
+
 ## 一日怎么跑
 
 ```bat
@@ -112,8 +116,10 @@ schtasks /Create /TN "电商运营日闭环" /SC DAILY /ST 08:10 /TR "python E:\
 │   ├── rules.py / execution.py / advisor.py
 │   ├── sync.py / pdd_api.py / costing.py
 │   └── static/             # Vue 3 前端（js/ css/ vendor/）
+├── knowledge/              # 投放方法文档（RAG 源）
 ├── tools/
 │   ├── ops_daily.py        # 计划任务入口
+│   ├── ingest_knowledge.py # 知识库入库 / 检索
 │   ├── daily_workflow.py   # 顾问交付
 │   ├── download_vue.py     # 离线下载 Vue 到 vendor
 │   └── eval_harness.py     # 验收自检

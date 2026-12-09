@@ -103,18 +103,43 @@ def import_csv(content: bytes, shop_id: int | None = None, default_ship: int = 0
     if not payload:
         raise ValueError("没有解析到有效行，检查「编码 / 成本价」是否为单位价格")
 
-    db.executemany(
-        """INSERT INTO sku_cost(shop_id, sku_code, sku_name, goods_id, cost_price, pack_cost,
-                                ship_cost, source, updated_at)
-           VALUES(?,?,?,?,?,?,?,?,?)
-           ON CONFLICT(shop_id, sku_code) DO UPDATE SET
-               sku_name = excluded.sku_name,
-               goods_id = COALESCE(excluded.goods_id, sku_cost.goods_id),
-               cost_price = excluded.cost_price, pack_cost = excluded.pack_cost,
-               ship_cost = excluded.ship_cost, source = 'csv',
-               updated_at = excluded.updated_at""",
-        payload,
-    )
+    for row_shop, code, name, goods_id, cost, pack, ship, source, now in payload:
+        # 先按「店+编码+商品」精确更新；没有则插入（支持同编码多链接）
+        existing = db.query_one(
+            """SELECT id FROM sku_cost
+               WHERE IFNULL(shop_id, -1) = IFNULL(?, -1)
+                 AND sku_code = ?
+                 AND IFNULL(goods_id, 0) = IFNULL(?, 0)""",
+            (row_shop, code, goods_id),
+        )
+        if existing:
+            db.execute(
+                """UPDATE sku_cost SET sku_name=?, cost_price=?, pack_cost=?, ship_cost=?,
+                       source='csv', updated_at=? WHERE id=?""",
+                (name, cost, pack, ship, now, existing["id"]),
+            )
+        else:
+            # 同编码无 goods_id 的旧行：补绑商品，避免再插一条空绑行
+            if goods_id:
+                orphan = db.query_one(
+                    """SELECT id FROM sku_cost
+                       WHERE IFNULL(shop_id, -1) = IFNULL(?, -1)
+                         AND sku_code = ? AND goods_id IS NULL""",
+                    (row_shop, code),
+                )
+                if orphan:
+                    db.execute(
+                        """UPDATE sku_cost SET sku_name=?, goods_id=?, cost_price=?, pack_cost=?,
+                               ship_cost=?, source='csv', updated_at=? WHERE id=?""",
+                        (name, goods_id, cost, pack, ship, now, orphan["id"]),
+                    )
+                    continue
+            db.execute(
+                """INSERT INTO sku_cost(shop_id, sku_code, sku_name, goods_id, cost_price,
+                                        pack_cost, ship_cost, source, updated_at)
+                   VALUES(?,?,?,?,?,?,?,?,?)""",
+                (row_shop, code, name, goods_id, cost, pack, ship, source, now),
+            )
     linked = link_goods()
     return {"ok": True, "rows": len(payload), "skipped": skipped, "linked": linked}
 
@@ -163,13 +188,68 @@ def economics(price: int, cost_row, param: dict | None = None) -> dict:
     }
 
 
+def _prefer_cost(a: dict | None, b) -> dict:
+    """同商品多成本行时的择优：file 优先，同级取更高成本（保守）。"""
+    b = dict(b)
+    if not a:
+        return b
+    if a.get("source") == "file" and b.get("source") != "file":
+        return a
+    if b.get("source") == "file" and a.get("source") != "file":
+        return b
+    if b.get("cost_price", 0) > a.get("cost_price", 0):
+        return b
+    return a
+
+
 def cost_map() -> dict[int, dict]:
-    """goods_id -> 成本行（同商品多 SKU 时取成本最高的一行，保守估算）。"""
-    out: dict[int, dict] = {}
-    for row in db.query("SELECT * FROM sku_cost WHERE goods_id IS NOT NULL"):
+    """goods_id -> 成本行。
+
+    售价表常把同一商品ID拆成多行 SKU（例如「味林红腰豆410g*24」和「红腰豆432g*24」），
+    若一律取最高成本，会把实际卖的 410g 算成 432g 成本，造成假「成本倒挂」。
+
+    规则：
+    1. 优先 sku_code == goods.goods_sn（主货号）
+    2. 否则用编码表按 goods_sn 回填
+    3. 仍没有才在已绑 goods_id 的行里取保守高成本
+    """
+    rows = db.query(
+        "SELECT * FROM sku_cost "
+        "ORDER BY CASE source WHEN 'file' THEN 0 ELSE 1 END, cost_price DESC"
+    )
+    by_code: dict[str, dict] = {}
+    by_gid: dict[int, list[dict]] = {}
+    for row in rows:
+        code = (row["sku_code"] or "").strip()
+        if code:
+            by_code[code] = _prefer_cost(by_code.get(code), row)
         gid = row["goods_id"]
-        if gid not in out or row["cost_price"] > out[gid]["cost_price"]:
-            out[gid] = dict(row)
+        if gid:
+            by_gid.setdefault(int(gid), []).append(dict(row))
+
+    out: dict[int, dict] = {}
+    goods_rows = db.query(
+        "SELECT goods_id, goods_sn FROM goods "
+        "WHERE goods_id IS NOT NULL"
+    )
+    for g in goods_rows:
+        gid = int(g["goods_id"])
+        sn = (g["goods_sn"] or "").strip()
+        picked = None
+        # 1) 主货号精确匹配（含该商品自己的多 SKU 行）
+        if sn:
+            for row in by_gid.get(gid, []):
+                if (row.get("sku_code") or "").strip() == sn:
+                    picked = _prefer_cost(picked, row)
+            if picked is None and sn in by_code:
+                picked = dict(by_code[sn])
+                picked["goods_id"] = gid
+        # 2) 没有主货号命中：在已绑行里取保守高成本
+        if picked is None:
+            for row in by_gid.get(gid, []):
+                picked = _prefer_cost(picked, row)
+        if picked is not None:
+            out[gid] = picked
     return out
 
 
@@ -194,7 +274,8 @@ def table(shop_id: int | None = None, keyword: str = "") -> dict:
     )
     out = []
     for r in rows:
-        price = r["group_price"] or r["price"] or 0
+        # goods.price 已别名为 list_price；sku_cost 无 price 列
+        price = r["group_price"] or r["list_price"] or 0
         econ = economics(price, r, p)
         out.append({
             "id": r["id"], "sku_code": r["sku_code"], "sku_name": r["sku_name"] or r["goods_name"] or "",

@@ -1,4 +1,4 @@
-import { ref, onMounted, inject } from '../vue-api.js';
+﻿import { ref, onMounted, inject } from '../vue-api.js';
 import { api } from '../api.js';
 import { state } from '../store.js';
 import { num } from '../format.js';
@@ -11,6 +11,11 @@ export default {
     const data = ref(null);
     const form = ref({});
     const syncDays = ref('3');
+    const ragQuery = ref('搜索 先收 加投');
+    const ragHits = ref([]);
+    const ragUrl = ref('');
+    const ragBusy = ref(false);
+    const filesBusy = ref(false);
 
     async function load() {
       loading.value = true;
@@ -169,11 +174,62 @@ export default {
       } catch (e) { toast(e.message, 'error'); }
     }
 
+    async function reindexRag() {
+      ragBusy.value = true;
+      try {
+        const r = await api('/api/rag/reindex', { method: 'POST', body: JSON.stringify({ force: true }) });
+        toast(`知识库已重建：${r.stats?.docs || 0} 篇 / ${r.stats?.chunks || 0} 块`, 'ok');
+        await load();
+      } catch (e) { toast(e.message, 'error'); }
+      finally { ragBusy.value = false; }
+    }
+
+    async function searchRag() {
+      ragBusy.value = true;
+      try {
+        const q = encodeURIComponent(ragQuery.value || '');
+        const r = await api(`/api/rag/search?q=${q}&top=5`);
+        ragHits.value = r.hits || [];
+        toast(ragHits.value.length ? `命中 ${ragHits.value.length} 段` : '无命中', ragHits.value.length ? 'ok' : 'error');
+      } catch (e) { toast(e.message, 'error'); }
+      finally { ragBusy.value = false; }
+    }
+
+    async function ingestRagUrl() {
+      if (!ragUrl.value.trim()) return toast('先填网页链接', 'error');
+      ragBusy.value = true;
+      try {
+        const r = await api('/api/rag/ingest-url', {
+          method: 'POST',
+          body: JSON.stringify({ url: ragUrl.value.trim(), save: true }),
+        });
+        if (!r.ok) toast(r.error || '入库失败', 'error');
+        else {
+          toast(`已入库：${r.title || r.source}（${r.chunks || 0} 块）`, 'ok');
+          ragUrl.value = '';
+          await load();
+        }
+      } catch (e) { toast(e.message, 'error'); }
+      finally { ragBusy.value = false; }
+    }
+
+    async function refreshFiles() {
+      filesBusy.value = true;
+      try {
+        const r = await api('/api/files/refresh', { method: 'POST', body: '{}' });
+        const n = (r.shops || []).length;
+        toast(r.ok ? `已从文件夹刷新 ${n} 家店` : (r.errors?.[0] || '刷新失败'), r.ok ? 'ok' : 'error');
+        await load();
+      } catch (e) { toast(e.message, 'error'); }
+      finally { filesBusy.value = false; }
+    }
+
     onMounted(load);
     return {
       loading, data, form, syncDays, state, num,
+      ragQuery, ragHits, ragUrl, ragBusy, filesBusy,
       saveApp, selftest, authUrl, runSync, saveGuard, saveJst, saveLlm, testLlm,
-      changePass, seedDemo, clearDemo,
+      changePass, seedDemo, clearDemo, reindexRag, searchRag, ingestRagUrl, refreshFiles,
     };
   },
   template: `
@@ -301,6 +357,63 @@ export default {
             <button class="btn sm" @click="testLlm">测试模型</button>
           </div>
         </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <div class="card-head"><h3>账号文件夹数据</h3>
+        <button class="btn primary sm" :disabled="filesBusy" @click="refreshFiles">从文件夹刷新</button></div>
+      <p class="note">目录：{{ data.files?.root || 'accounts/' }}。例：盛食达/店铺售卖价格.xlsx + 订单/ + 推广/；公用成本 _shared/成本.xlsx。商品ID对齐销量推广；商品编码按 *N / A+B 展开成本。登录自动刷新。</p>
+      <div class="kv" style="margin-top:8px">
+        <dt>公用成本</dt><dd>{{ data.files?.shared_costs ? '已找到' : '未放 costs.csv' }}</dd>
+        <dt>上次刷新</dt><dd>{{ (data.files?.last_refresh || '—').replace('T', ' ') }}</dd>
+      </div>
+      <div class="table-wrap" style="max-height:260px;margin-top:10px">
+        <table>
+          <thead><tr><th>账号</th><th>店铺</th><th>售价</th><th class="num">订单文件</th><th class="num">推广文件</th></tr></thead>
+          <tbody>
+            <tr v-if="!(data.files?.accounts || []).length"><td colspan="5" class="empty">还没有账号文件夹，见 accounts/README.md</td></tr>
+            <template v-for="acc in (data.files?.accounts || [])" :key="acc.name">
+              <tr v-for="s in acc.shops" :key="acc.name + '/' + s.name">
+                <td>{{ acc.name }}</td>
+                <td>{{ s.name }}</td>
+                <td><span class="tag" :class="s.prices ? 'ok' : 'muted'">{{ s.prices ? '有' : '无' }}</span></td>
+                <td class="num">{{ s.orders }}</td>
+                <td class="num">{{ s.ads }}</td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <div class="card-head"><h3>方法知识库（RAG）</h3>
+        <span class="tag brand">{{ data.rag?.docs || 0 }} 篇 / {{ data.rag?.chunks || 0 }} 块</span></div>
+      <p class="note">材料目录：knowledge/。Agent 建议时会按今日分档检索投放方法。可放本地文档，或粘贴公开网页链接入库（请自行确认版权）。</p>
+      <div class="filters" style="margin:12px 0">
+        <button class="btn primary sm" :disabled="ragBusy" @click="reindexRag">重建知识库</button>
+        <input v-model="ragQuery" placeholder="检索词，如：搜索 先收" style="min-width:220px">
+        <button class="btn sm" :disabled="ragBusy" @click="searchRag">试检索</button>
+      </div>
+      <div class="split">
+        <div class="form-row" style="flex:1"><label>网页入库</label>
+          <input v-model="ragUrl" placeholder="https://..."></div>
+        <div class="form-actions" style="align-items:flex-end">
+          <button class="btn sm" :disabled="ragBusy" @click="ingestRagUrl">抓取入库</button>
+        </div>
+      </div>
+      <div class="table-wrap" style="max-height:280px;margin-top:8px" v-if="ragHits.length">
+        <table>
+          <thead><tr><th>文档</th><th>段落</th><th class="num">分</th></tr></thead>
+          <tbody>
+            <tr v-for="h in ragHits" :key="h.id">
+              <td>{{ h.title }}<div class="muted small">{{ h.source }}</div></td>
+              <td>{{ (h.heading || '') + ' — ' + (h.body || '').slice(0, 120) }}…</td>
+              <td class="num">{{ h.score }}</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
     </div>
   </template>`,

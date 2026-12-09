@@ -1,4 +1,4 @@
-import { reactive } from './vue-api.js';
+﻿import { reactive } from './vue-api.js';
 import { ymd } from './format.js';
 
 export const VIEWS = [
@@ -6,7 +6,7 @@ export const VIEWS = [
   { id: 'roi', label: '今日作战' },
   { id: 'decision', label: '决策中心' },
   { id: 'report', label: '日报 / 周报' },
-  { id: 'ad', label: '推广复盘' },
+  { id: 'ad', label: '推广盈亏' },
   { id: 'goods', label: '商品' },
   { id: 'costs', label: '成本与毛利' },
   { id: 'competitors', label: '竞品价格' },

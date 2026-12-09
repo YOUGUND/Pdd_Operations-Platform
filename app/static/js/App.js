@@ -1,16 +1,16 @@
-import { computed, ref, provide, onMounted, watch } from './vue-api.js';
-import { api, setAuthHandlers } from './api.js';
-import { state, toast as pushToast, VIEWS, parseRoute, rangeLabel } from './store.js';
-import Login from './views/Login.js';
-import Overview from './views/Overview.js';
-import Roi from './views/Roi.js';
-import Decision from './views/Decision.js';
-import Report from './views/Report.js';
-import Ad from './views/Ad.js';
-import Goods from './views/Goods.js';
-import Costs from './views/Costs.js';
-import Competitors from './views/Competitors.js';
-import Settings from './views/Settings.js';
+﻿import { computed, ref, provide, onMounted, watch } from './vue-api.js?v=20261210d';
+import { api, setAuthHandlers } from './api.js?v=20261210d';
+import { state, toast as pushToast, VIEWS, parseRoute, rangeLabel } from './store.js?v=20261210d';
+import Login from './views/Login.js?v=20261210d';
+import Overview from './views/Overview.js?v=20261210d';
+import Roi from './views/Roi.js?v=20261210d';
+import Decision from './views/Decision.js?v=20261210d';
+import Report from './views/Report.js?v=20261210d';
+import Ad from './views/Ad.js?v=20261210d';
+import Goods from './views/Goods.js?v=20261210d';
+import Costs from './views/Costs.js?v=20261210d';
+import Competitors from './views/Competitors.js?v=20261210d';
+import Settings from './views/Settings.js?v=20261210d';
 
 const VIEW_MAP = {
   overview: Overview,
@@ -70,6 +70,12 @@ export default {
 
     async function boot(user) {
       if (user) state.user = user;
+      // 登录后先读账号文件夹（成本/售价/订单/推广），再拉店铺列表
+      try {
+        if (state.user?.role === 'admin') {
+          await api('/api/files/refresh', { method: 'POST', body: '{}' });
+        }
+      } catch (_) { /* 文件夹不存在时忽略 */ }
       await loadStores();
       if (state.user?.must_change) await forcePasswordChange();
       parseRoute();

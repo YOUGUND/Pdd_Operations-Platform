@@ -1,4 +1,4 @@
-/** 手写 SVG 图表（承接原 lineChart / hBars） */
+﻿/** 手写 SVG 图表（承接原 lineChart / hBars） */
 import { shortDate } from './format.js';
 
 const C = {

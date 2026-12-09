@@ -13,7 +13,7 @@ import os
 import re
 from typing import Any
 
-from . import llm, roi_board
+from . import llm, rag, roi_board
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SKILL_ROOT = os.path.join(BASE_DIR, ".cursor", "skills")
@@ -99,7 +99,7 @@ def _brief_board(board: dict) -> dict:
 
 
 SYSTEM = """你是拼多多多店铺「投产调控 Agent」。
-你必须遵守项目运营 Skill（搜索/场景、周节奏、止损加投、定价红线）。
+你必须遵守项目运营 Skill，并参考「方法知识库检索结果」里的投放纪律。
 硬约束：
 1. 用户 JSON 里的数字、分档、suggested_roi、breakeven_roi 是规则引擎算死的，你不得改数、不得发明销量或 ROI。
 2. 只能从 rows / store_panels 里已有的商品和计划里挑「今天先做」；不要编造商品名。
@@ -107,7 +107,8 @@ SYSTEM = """你是拼多多多店铺「投产调控 Agent」。
 4. 优先顺序：先收 > 真掉量 > 爆款先守 > 加大投产 > 先观察。今天先做不超过 8 条。
 5. 给出搜索 vs 场景的一句话侧重（若面板有 search_roi/scene_roi）。
 6. 默认不自动改线上，动作写成「去推广后台改成 X」。
-7. 只输出一个 JSON 对象，不要 markdown 围栏，不要其它说明。
+7. why 里可引用方法库纪律（如搜索先收、周节奏），但数字必须来自事实包。
+8. 只输出一个 JSON 对象，不要 markdown 围栏，不要其它说明。
 
 JSON 形状：
 {
@@ -217,7 +218,13 @@ def advise(as_of: str | None = None, shop_id: int | None = None,
         out = _rule_fallback(board)
         out["llm_ready"] = False
         out["as_of"] = board.get("as_of")
-        out["hint"] = "未开启大模型：当前是规则建议。到「设置 → 大模型」填 API Key 并开启后，可按运营 Skill 生成更贴合的调控建议。"
+        out["hint"] = "未开启大模型：当前是规则建议。到「设置 → 大模型」填 API Key 并开启后，可按运营 Skill + 方法库生成更贴合的调控建议。"
+        hits = rag.retrieve_for_advice(board, top_k=4)
+        out["rag"] = {
+            "hits": len(hits),
+            "sources": list(dict.fromkeys(h.get("source") for h in hits if h.get("source"))),
+            "titles": [h.get("title") for h in hits],
+        }
         return out
 
     skills = "\n\n".join(
@@ -228,8 +235,11 @@ def advise(as_of: str | None = None, shop_id: int | None = None,
         ) if x
     )
     brief = _brief_board(board)
+    rag_hits = rag.retrieve_for_advice(board, top_k=6)
+    rag_ctx = rag.format_context(rag_hits, max_chars=4500)
     user_content = (
-        "【运营 Skill 摘要】\n" + skills[:6000] +
+        "【运营 Skill 摘要】\n" + skills[:5000] +
+        "\n\n【方法知识库检索结果】\n" + (rag_ctx or "（暂无命中，仅按 Skill 与事实包）") +
         "\n\n【今日规则事实包，不得改数】\n" +
         json.dumps(brief, ensure_ascii=False)
     )
@@ -249,6 +259,7 @@ def advise(as_of: str | None = None, shop_id: int | None = None,
         out["as_of"] = board.get("as_of")
         out["hint"] = f"模型建议失败，已回退规则建议：{exc}"
         out["source"] = "rules_fallback"
+        out["rag"] = {"hits": len(rag_hits), "sources": [h.get("source") for h in rag_hits]}
         return out
 
     priority = data.get("priority") or []
@@ -284,11 +295,16 @@ def advise(as_of: str | None = None, shop_id: int | None = None,
         "search_vs_scene": str(data.get("search_vs_scene") or "")[:200],
         "priority": cleaned,
         "watchouts": [str(x) for x in (data.get("watchouts") or [])[:5]],
-        "source": "agent",
+        "source": "agent+rag",
         "model": cfg.get("model"),
         "llm_ready": True,
         "as_of": board.get("as_of"),
         "hint": None,
+        "rag": {
+            "hits": len(rag_hits),
+            "sources": list(dict.fromkeys(h.get("source") for h in rag_hits if h.get("source"))),
+            "titles": [h.get("title") for h in rag_hits[:6]],
+        },
     }
 
 

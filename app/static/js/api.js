@@ -1,4 +1,4 @@
-/** fetch 封装：同原 app.js 的 api() */
+﻿/** fetch 封装：同原 app.js 的 api() */
 
 let onUnauthorized = null;
 let onMustChange = null;

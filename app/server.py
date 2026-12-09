@@ -9,13 +9,18 @@ import json
 import mimetypes
 import os
 import re
+import subprocess
 import sys
+import time
 import traceback
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlparse
 
-from . import advisor, api, api_decision, auth, db, demo, harness, ops_loop, overhead, pdd_api, roi_board
+from . import (
+    advisor, api, api_decision, auth, db, demo, file_store, harness,
+    ops_loop, overhead, pdd_api, rag, roi_board,
+)
 from .pdd_api import PddError
 from .sync import now_iso
 
@@ -103,12 +108,66 @@ ROUTES: list[Route] = [
     Route("GET", r"/api/llm/test", lambda q, b, u: api_decision.llm_test(q)),
     Route("POST", r"/api/llm/explain",
           lambda q, b, u: api_decision.llm_explain(q, b, u), admin_only=True),
+    # 方法知识库 RAG
+    Route("GET", r"/api/rag/status", lambda q, b, u: api_rag_status()),
+    Route("GET", r"/api/rag/search", lambda q, b, u: api_rag_search(q)),
+    Route("POST", r"/api/rag/reindex", lambda q, b, u: api_rag_reindex(b), admin_only=True),
+    Route("POST", r"/api/rag/ingest-url", lambda q, b, u: api_rag_ingest_url(b), admin_only=True),
+    # 账号文件夹数据源
+    Route("GET", r"/api/files/status", lambda q, b, u: file_store.tree_status()),
+    Route("POST", r"/api/files/refresh", lambda q, b, u: api_files_refresh(b), admin_only=True),
     Route("GET", r"/api/health", lambda q, b, u: {
         "ok": True, "time": now_iso(),
         "demo": demo.has_demo(), "pdd_configured": pdd_api.is_configured(),
         "shops": db.query_one("SELECT COUNT(*) AS n FROM shops")["n"],
+        "rag": rag.stats(),
     }),
 ]
+
+
+def api_rag_status() -> dict:
+    rag.ensure_index()
+    return {"ok": True, **rag.stats(), "docs": rag.list_docs()}
+
+
+def api_rag_search(q: dict) -> dict:
+    query = (q.get("q") or q.get("query") or "").strip()
+    if not query:
+        return {"ok": False, "error": "缺少 q", "hits": []}
+    top_k = 6
+    try:
+        top_k = int(q.get("top") or 6)
+    except (TypeError, ValueError):
+        top_k = 6
+    hits = rag.retrieve(query, top_k=top_k, tags=q.get("tags") or None)
+    return {"ok": True, "query": query, "hits": hits}
+
+
+def api_rag_reindex(body: dict | None) -> dict:
+    body = body or {}
+    force = bool(body.get("force", True))
+    result = rag.ensure_index(force=force)
+    return {"ok": True, **result, "stats": rag.stats()}
+
+
+def api_rag_ingest_url(body: dict | None) -> dict:
+    body = body or {}
+    url = (body.get("url") or "").strip()
+    if not url.startswith(("http://", "https://")):
+        return {"ok": False, "error": "请提供 http(s) 链接"}
+    result = rag.ingest_url(url, save=bool(body.get("save", True)))
+    result["stats"] = rag.stats()
+    return result
+
+
+def api_files_refresh(body: dict | None) -> dict:
+    body = body or {}
+    result = file_store.refresh(
+        account=(body.get("account") or None),
+        shop_name=(body.get("shop") or body.get("shop_name") or None),
+    )
+    result["tree"] = file_store.tree_status()
+    return result
 
 
 def api_change_password(body: dict, user: dict | None) -> dict:
@@ -417,8 +476,83 @@ class Handler(BaseHTTPRequestHandler):
             ctype += "; charset=utf-8"
         with open(full, "rb") as fh:
             body = fh.read()
-        cache = "no-store" if full.endswith(".html") else "public, max-age=3600"
+        # html/js 开发期禁缓存，否则改导航文案/看板后浏览器仍显示旧版
+        cache = "no-store" if ext in {".html", ".js", ".mjs", ".css"} else "public, max-age=3600"
         self._send(200, body, ctype, [("Cache-Control", cache)])
+
+
+def _listening_pids(port: int) -> list[int]:
+    """查出占用指定 TCP 端口（LISTEN）的 PID。"""
+    pids: set[int] = set()
+    want = str(port)
+    if sys.platform == "win32":
+        try:
+            out = subprocess.check_output(
+                ["netstat", "-ano", "-p", "tcp"],
+                text=True, encoding="utf-8", errors="ignore",
+            )
+        except (OSError, subprocess.CalledProcessError):
+            return []
+        for line in out.splitlines():
+            if "LISTENING" not in line.upper():
+                continue
+            parts = line.split()
+            if len(parts) < 5:
+                continue
+            local = parts[1]
+            # 精确匹配端口，避免 8080 误伤 80801
+            port_s = local.rsplit(":", 1)[-1]
+            if port_s != want:
+                continue
+            try:
+                pid = int(parts[-1])
+            except ValueError:
+                continue
+            if pid > 0:
+                pids.add(pid)
+    else:
+        try:
+            out = subprocess.check_output(
+                ["lsof", "-ti", f"tcp:{port}", "-sTCP:LISTEN"],
+                text=True, encoding="utf-8", errors="ignore",
+            )
+            for tok in out.split():
+                try:
+                    pid = int(tok)
+                except ValueError:
+                    continue
+                if pid > 0:
+                    pids.add(pid)
+        except (OSError, subprocess.CalledProcessError):
+            return []
+    return sorted(pids)
+
+
+def free_port(port: int) -> list[int]:
+    """若端口被占用则强制结束占用进程，返回已杀掉的 PID。"""
+    mine = os.getpid()
+    killed: list[int] = []
+    for pid in _listening_pids(port):
+        if pid == mine:
+            continue
+        try:
+            if sys.platform == "win32":
+                subprocess.run(
+                    ["taskkill", "/F", "/PID", str(pid)],
+                    capture_output=True, text=True, check=False,
+                )
+            else:
+                os.kill(pid, 9)
+            killed.append(pid)
+        except OSError:
+            continue
+    if killed:
+        # 等系统释放端口
+        for _ in range(20):
+            time.sleep(0.1)
+            if not _listening_pids(port):
+                break
+    return killed
 
 
 def bootstrap() -> None:
@@ -427,23 +561,57 @@ def bootstrap() -> None:
     created = auth.ensure_admin()
     if created:
         print(f"[初始化] 已创建管理员账号 {created[0]}，密码见 data/初始密码.txt")
-    if not demo.has_demo() and not db.query_one("SELECT COUNT(*) AS n FROM shops")["n"]:
+    rag_stat = rag.ensure_index()
+    if not rag_stat.get("skipped"):
+        print(f"[初始化] 方法知识库：{rag_stat.get('docs', 0)} 篇 / {rag_stat.get('chunks', 0)} 块")
+    file_shops = 0
+    try:
+        fs = file_store.maybe_autoload()
+        if fs:
+            file_shops = len(fs.get("shops") or [])
+            print(f"[初始化] 账号文件夹：{file_shops} 店已刷新 "
+                  f"（{fs.get('elapsed_ms', 0)} ms）")
+            if fs.get("shared", {}).get("sample_formula"):
+                pass
+    except Exception as exc:  # noqa: BLE001
+        print(f"[初始化] 账号文件夹刷新失败：{exc}")
+    # 有真实文件夹数据时，绝不灌演示数据
+    if file_shops == 0 and not demo.has_demo() and not db.query_one("SELECT COUNT(*) AS n FROM shops")["n"]:
         result = demo.seed_demo()
         print(f"[初始化] 已生成演示数据：{result.get('orders')} 条订单 / {result.get('ads')} 条推广日报")
         print("[初始化] 接入真实店铺后，在「设置 → 演示数据」中清空即可。")
 
 
 def main() -> None:
+    occupied = _listening_pids(PORT)
+    if occupied:
+        print(f"[初始化] 端口 {PORT} 被占用（PID {', '.join(map(str, occupied))}），正在结束旧进程…")
+        killed = free_port(PORT)
+        if killed:
+            print(f"[初始化] 已结束旧进程：{', '.join(map(str, killed))}")
+        left = _listening_pids(PORT)
+        if left:
+            print("=" * 56)
+            print(f"  启动失败：端口 {PORT} 仍被占用（PID {', '.join(map(str, left))}）")
+            print(f"  请手动结束，或换端口：set EC_PORT=8099 && python -m app.server")
+            print("=" * 56)
+            sys.exit(1)
+
     bootstrap()
     try:
         server = Server((HOST, PORT), Handler)
     except OSError as exc:
-        print("=" * 56)
-        print(f"  启动失败：端口 {PORT} 被占用（{exc}）")
-        print("  多半是上一次的服务窗口还没关。请关掉旧窗口，")
-        print(f"  或换个端口：set EC_PORT=8099 && python -m app.server")
-        print("=" * 56)
-        sys.exit(1)
+        # 启动窗口期又被抢了：再杀一次后重试一次
+        print(f"[初始化] 绑定 {PORT} 失败，再清一次占用后重试…（{exc}）")
+        free_port(PORT)
+        try:
+            server = Server((HOST, PORT), Handler)
+        except OSError as exc2:
+            print("=" * 56)
+            print(f"  启动失败：端口 {PORT} 被占用（{exc2}）")
+            print(f"  或换个端口：set EC_PORT=8099 && python -m app.server")
+            print("=" * 56)
+            sys.exit(1)
     shown = "127.0.0.1" if HOST in {"127.0.0.1", "0.0.0.0"} else HOST
     print("=" * 56)
     print(f"  电商运营中台已启动： http://{shown}:{PORT}")

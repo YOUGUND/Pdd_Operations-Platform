@@ -1,4 +1,4 @@
-import { ref, onMounted, inject } from '../vue-api.js';
+﻿import { ref, onMounted, inject } from '../vue-api.js';
 import { api } from '../api.js';
 import { queryString } from '../store.js';
 import { money, num, deltaClass, deltaText } from '../format.js';
