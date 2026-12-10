@@ -202,8 +202,50 @@ def _prefer_cost(a: dict | None, b) -> dict:
     return a
 
 
+def _sku_indexes() -> tuple[dict[str, dict], dict[int, list[dict]], dict[tuple[int, str], dict]]:
+    """sku_cost 索引：按编码 / 商品ID / (商品ID,编码)。"""
+    rows = db.query(
+        "SELECT * FROM sku_cost "
+        "ORDER BY CASE source WHEN 'file' THEN 0 ELSE 1 END, cost_price DESC"
+    )
+    by_code: dict[str, dict] = {}
+    by_gid: dict[int, list[dict]] = {}
+    by_gid_code: dict[tuple[int, str], dict] = {}
+    for row in rows:
+        d = dict(row)
+        code = (d.get("sku_code") or "").strip()
+        if code:
+            by_code[code] = _prefer_cost(by_code.get(code), d)
+        gid = d.get("goods_id")
+        if gid:
+            gid_i = int(gid)
+            by_gid.setdefault(gid_i, []).append(d)
+            if code:
+                key = (gid_i, code)
+                by_gid_code[key] = _prefer_cost(by_gid_code.get(key), d)
+    return by_code, by_gid, by_gid_code
+
+
+def cost_for_sku(sku_code: str, goods_id: int | None = None,
+                 indexes: tuple | None = None) -> dict | None:
+    """按「商品编码 / 商家编码-规格维度」取成本行；优先同商品ID下的规格。"""
+    code = (sku_code or "").strip()
+    if not code:
+        return None
+    by_code, by_gid, by_gid_code = indexes or _sku_indexes()
+    if goods_id:
+        hit = by_gid_code.get((int(goods_id), code))
+        if hit:
+            return dict(hit)
+        for row in by_gid.get(int(goods_id), []):
+            if (row.get("sku_code") or "").strip() == code:
+                return dict(row)
+    hit = by_code.get(code)
+    return dict(hit) if hit else None
+
+
 def cost_map() -> dict[int, dict]:
-    """goods_id -> 成本行。
+    """goods_id -> 成本行（无订单规格时的回退）。
 
     售价表常把同一商品ID拆成多行 SKU（例如「味林红腰豆410g*24」和「红腰豆432g*24」），
     若一律取最高成本，会把实际卖的 410g 算成 432g 成本，造成假「成本倒挂」。
@@ -212,20 +254,10 @@ def cost_map() -> dict[int, dict]:
     1. 优先 sku_code == goods.goods_sn（主货号）
     2. 否则用编码表按 goods_sn 回填
     3. 仍没有才在已绑 goods_id 的行里取保守高成本
+
+    有订单时请用 economics_by_order_mix()，按实际售出规格加权。
     """
-    rows = db.query(
-        "SELECT * FROM sku_cost "
-        "ORDER BY CASE source WHEN 'file' THEN 0 ELSE 1 END, cost_price DESC"
-    )
-    by_code: dict[str, dict] = {}
-    by_gid: dict[int, list[dict]] = {}
-    for row in rows:
-        code = (row["sku_code"] or "").strip()
-        if code:
-            by_code[code] = _prefer_cost(by_code.get(code), row)
-        gid = row["goods_id"]
-        if gid:
-            by_gid.setdefault(int(gid), []).append(dict(row))
+    by_code, by_gid, _by_gid_code = _sku_indexes()
 
     out: dict[int, dict] = {}
     goods_rows = db.query(
@@ -253,10 +285,122 @@ def cost_map() -> dict[int, dict]:
     return out
 
 
+def economics_by_order_mix(
+    start: str,
+    end: str,
+    shop_id: int | None = None,
+    param: dict | None = None,
+) -> dict[int, dict]:
+    """按订单「商家编码-规格维度」对齐商品编码，销量加权毛利。
+
+    推广报表只有商品ID，但一链多规格成本不同；用区间内订单真实规格混合：
+        混合毛利率 = Σ(件数 × 单件毛利) / Σ(件数 × 单价)
+
+    返回 goods_id -> economics 增强字段：
+      source=order_mix|goods_sn, cost_sku, mix=[{sku_code, qty, ...}]
+    无可用订单规格时不出现在结果里（调用方回退 cost_map）。
+    """
+    p = param or params.load()
+    indexes = _sku_indexes()
+    where = (
+        "WHERE date(created_time) BETWEEN ? AND ? "
+        "AND goods_id IS NOT NULL "
+        "AND IFNULL(TRIM(sku_code), '') != ''"
+    )
+    args: list = [start, end]
+    if shop_id:
+        where += " AND shop_id = ?"
+        args.append(shop_id)
+    rows = db.query(
+        f"""SELECT goods_id, sku_code,
+                   SUM(quantity) AS qty,
+                   SUM(pay_amount) AS pay
+            FROM orders {where}
+            GROUP BY goods_id, sku_code""",
+        args,
+    )
+    buckets: dict[int, list[dict]] = {}
+    for r in rows:
+        gid = int(r["goods_id"])
+        code = (r["sku_code"] or "").strip()
+        if not code:
+            continue
+        cost_row = cost_for_sku(code, gid, indexes)
+        if not cost_row:
+            continue
+        qty = int(r["qty"] or 0)
+        pay = int(r["pay"] or 0)
+        if qty <= 0:
+            continue
+        # 优先规格拼单价；否则用实收/件数还原成交均价
+        unit_price = int(cost_row.get("sell_price") or 0)
+        if unit_price <= 0 and pay > 0:
+            unit_price = int(round(pay / qty))
+        if unit_price <= 0:
+            continue
+        eco = economics(unit_price, cost_row, p)
+        if not eco.get("has_cost"):
+            continue
+        buckets.setdefault(gid, []).append({
+            "sku_code": code,
+            "qty": qty,
+            "pay": pay,
+            "unit_price": unit_price,
+            "unit_margin": eco["margin"],
+            "margin_rate": eco["margin_rate"],
+            "cost_row": cost_row,
+            "eco": eco,
+        })
+
+    out: dict[int, dict] = {}
+    for gid, parts in buckets.items():
+        qty_sum = sum(x["qty"] for x in parts)
+        price_mass = sum(x["qty"] * x["unit_price"] for x in parts)
+        margin_mass = sum(x["qty"] * x["unit_margin"] for x in parts)
+        if qty_sum <= 0 or price_mass <= 0:
+            continue
+        # 销量最多的规格，用于展示编码与保本参考
+        top = max(parts, key=lambda x: x["qty"])
+        blend_rate = margin_mass / price_mass
+        avg_price = int(round(price_mass / qty_sum))
+        avg_margin = int(round(margin_mass / qty_sum))
+        fee_rate = float(p["platform_fee_rate"])
+        target = float(p["target_margin"])
+        floor = float(p["min_margin"])
+        avg_cost = int(round(avg_price * (1 - fee_rate) - avg_margin))
+        out[gid] = {
+            "price": avg_price,
+            "cost": max(avg_cost, 0),
+            "cost_price": top["cost_row"].get("cost_price") or 0,
+            "fee": int(round(avg_price * fee_rate)),
+            "margin": avg_margin,
+            "margin_rate": round(blend_rate * 100, 2),
+            "breakeven_roi": round(avg_price / avg_margin, 2) if avg_margin > 0 else None,
+            "target_price": int(round(avg_cost / (1 - fee_rate - target))) if avg_cost and (1 - fee_rate - target) > 0 else 0,
+            "floor_price": int(round(avg_cost / (1 - fee_rate - floor))) if avg_cost and (1 - fee_rate - floor) > 0 else 0,
+            "has_cost": True,
+            "source": "order_mix",
+            "cost_sku": top["sku_code"],
+            "cost_row": top["cost_row"],
+            "mix_skus": len(parts),
+            "mix_qty": qty_sum,
+            "mix": [
+                {
+                    "sku_code": x["sku_code"],
+                    "qty": x["qty"],
+                    "unit_price": x["unit_price"],
+                    "margin_rate": x["margin_rate"],
+                }
+                for x in sorted(parts, key=lambda z: -z["qty"])
+            ],
+        }
+    return out
+
+
 def table(shop_id: int | None = None, keyword: str = "") -> dict:
     """成本页表格：成本 + 毛利 + 目标价 + 保本 ROI。"""
     p = params.load()
-    where, args = " WHERE 1=1 ", []
+    where, args = " WHERE c.source != 'demo' ", []
     if shop_id:
         where += " AND c.shop_id = ?"
         args.append(shop_id)
@@ -269,18 +413,19 @@ def table(shop_id: int | None = None, keyword: str = "") -> dict:
             FROM sku_cost c
             LEFT JOIN goods g ON g.goods_id = c.goods_id
             LEFT JOIN shops s ON s.id = COALESCE(c.shop_id, g.shop_id)
-            {where} ORDER BY c.updated_at DESC""",
+            {where} ORDER BY c.updated_at DESC, c.sku_code""",
         args,
     )
     out = []
     for r in rows:
-        # goods.price 已别名为 list_price；sku_cost 无 price 列
-        price = r["group_price"] or r["list_price"] or 0
+        # 一链多规格：到手价用该规格拼单价；没有再退回链接级价格
+        price = int(r["sell_price"] or 0) or r["group_price"] or r["list_price"] or 0
         econ = economics(price, r, p)
         out.append({
             "id": r["id"], "sku_code": r["sku_code"], "sku_name": r["sku_name"] or r["goods_name"] or "",
             "goods_id": r["goods_id"], "goods_name": r["goods_name"], "shop_name": r["shop_name"],
             "cost_price": r["cost_price"], "pack_cost": r["pack_cost"], "ship_cost": r["ship_cost"],
+            "sell_price": int(r["sell_price"] or 0),
             "source": r["source"], "updated_at": r["updated_at"],
             "price": price, "margin": econ["margin"], "margin_rate": econ["margin_rate"],
             "breakeven_roi": econ["breakeven_roi"], "target_price": econ["target_price"],

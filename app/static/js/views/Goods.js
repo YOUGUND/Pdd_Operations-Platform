@@ -1,7 +1,8 @@
-﻿import { ref, onMounted, inject } from '../vue-api.js?v=20261210d';
-import { api } from '../api.js?v=20261210d';
-import { state, queryString } from '../store.js?v=20261210d';
-import { money, num } from '../format.js?v=20261210d';
+import { ref, inject } from '../vue-api.js';
+import { api } from '../api.js';
+import { state, queryString } from '../store.js';
+import { money, num } from '../format.js';
+import { useDataLoad } from '../refresh.js';
 
 function matchClass(s) {
   if (s === '编码对齐') return 'ok';
@@ -18,8 +19,8 @@ export default {
     const data = ref(null);
     const kw = ref(state.goodsKw || '');
 
-    async function load() {
-      loading.value = true;
+    async function load({ soft = false } = {}) {
+      if (!soft || !data.value) loading.value = true;
       try {
         state.goodsKw = kw.value.trim();
         const q = queryString() + (kw.value.trim() ? '&q=' + encodeURIComponent(kw.value.trim()) : '');
@@ -31,7 +32,7 @@ export default {
       }
     }
 
-    onMounted(load);
+    useDataLoad(load);
     return { loading, data, kw, money, num, load, matchClass };
   },
   template: `
@@ -41,27 +42,27 @@ export default {
       <div class="filters">
         <input type="text" v-model="kw" placeholder="搜编码 / 名称 / 商品ID" @keydown.enter="load">
         <button class="btn sm" @click="load">搜索</button>
-        <span class="muted small" v-if="data">共 {{ data.total }} 个 · 名称与成本按商品编码核对</span>
+        <span class="muted small" v-if="data">共 {{ data.total }} 行 · 一链多规格按编码展开；搜名称/编码/系统名</span>
       </div>
     </div>
     <div v-if="loading" class="empty">加载中…</div>
     <div v-else class="table-wrap"><table>
-      <thead><tr>
-        <th>商品编码</th><th>商品名称</th><th>核对</th><th>店铺</th>
-        <th class="num">售价</th><th class="num">到手价</th><th class="num">成本</th>
+        <thead><tr>
+        <th>商品ID</th><th>链接名称</th><th>商品编码</th><th>核对</th><th>店铺</th>
+        <th class="num">拼单价</th><th class="num">到手价</th><th class="num">成本</th>
         <th class="num">毛利</th><th class="num">保本</th>
         <th class="num">库存</th><th class="num">30天销量</th><th>状态</th>
       </tr></thead>
       <tbody>
-        <tr v-if="!data?.rows?.length"><td colspan="12" class="empty">没有商品数据</td></tr>
-        <tr v-for="g in data.rows" :key="g.goods_id">
+        <tr v-if="!data?.rows?.length"><td colspan="13" class="empty">没有商品数据</td></tr>
+        <tr v-for="g in data.rows" :key="g.row_key || (g.goods_id + ':' + (g.goods_sn || ''))">
+          <td><div>{{ g.goods_id }}</div></td>
+          <td style="max-width:260px" :title="g.goods_name">
+            <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ g.goods_name }}</div>
+          </td>
           <td>
             <div>{{ g.goods_sn || '—' }}</div>
-            <div class="muted small">ID {{ g.goods_id }}</div>
-          </td>
-          <td style="max-width:280px" :title="g.goods_name">
-            <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ g.goods_name }}</div>
-            <div class="muted small" v-if="g.cost_sku && g.cost_sku !== g.goods_sn">成本码 {{ g.cost_sku }}</div>
+            <div class="muted small" v-if="g.code_name && g.code_name !== g.goods_sn">{{ g.code_name }}</div>
           </td>
           <td><span class="tag" :class="matchClass(g.match_status)">{{ g.match_status }}</span></td>
           <td class="muted">{{ g.shop_name }}</td>

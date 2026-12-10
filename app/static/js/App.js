@@ -1,23 +1,21 @@
-﻿import { computed, ref, provide, onMounted, watch } from './vue-api.js?v=20261210d';
-import { api, setAuthHandlers } from './api.js?v=20261210d';
-import { state, toast as pushToast, VIEWS, parseRoute, rangeLabel } from './store.js?v=20261210d';
-import Login from './views/Login.js?v=20261210d';
-import Overview from './views/Overview.js?v=20261210d';
-import Roi from './views/Roi.js?v=20261210d';
-import Decision from './views/Decision.js?v=20261210d';
-import Report from './views/Report.js?v=20261210d';
-import Ad from './views/Ad.js?v=20261210d';
-import Goods from './views/Goods.js?v=20261210d';
-import Costs from './views/Costs.js?v=20261210d';
-import Competitors from './views/Competitors.js?v=20261210d';
-import Settings from './views/Settings.js?v=20261210d';
+import { computed, ref, provide, onMounted, onUnmounted, watch } from './vue-api.js';
+import { api, setAuthHandlers } from './api.js';
+import { state, toast as pushToast, parseRoute, rangeLabel, VIEWS } from './store.js';
+import Login from './views/Login.js';
+import Overview from './views/Overview.js';
+import Roi from './views/Roi.js';
+import Hub from './views/Hub.js';
+import Report from './views/Report.js';
+import Goods from './views/Goods.js';
+import Costs from './views/Costs.js';
+import Competitors from './views/Competitors.js';
+import Settings from './views/Settings.js';
 
 const VIEW_MAP = {
   overview: Overview,
   roi: Roi,
-  decision: Decision,
+  hub: Hub,
   report: Report,
-  ad: Ad,
   goods: Goods,
   costs: Costs,
   competitors: Competitors,
@@ -31,6 +29,11 @@ export default {
     const booting = ref(true);
     const syncing = ref(false);
     const modal = ref({ show: false, title: '', content: null });
+    const menuOpen = ref(false);
+    const menuClosing = ref(false);
+    const navItems = VIEWS;
+    const toggleLines = ['菜单', '关闭', '菜单', '关闭', '菜单', '关闭'];
+    let menuTimer = null;
 
     function toast(msg, type = '') {
       pushToast(msg, type);
@@ -70,7 +73,6 @@ export default {
 
     async function boot(user) {
       if (user) state.user = user;
-      // 登录后先读账号文件夹（成本/售价/订单/推广），再拉店铺列表
       try {
         if (state.user?.role === 'admin') {
           await api('/api/files/refresh', { method: 'POST', body: '{}' });
@@ -95,9 +97,40 @@ export default {
 
     const currentView = computed(() => VIEW_MAP[state.view] || Overview);
     const label = computed(() => rangeLabel());
+    const viewLabel = computed(() => VIEWS.find((v) => v.id === state.view)?.label || '');
+
+    function closeMenu() {
+      if (!menuOpen.value) return;
+      menuOpen.value = false;
+      menuClosing.value = true;
+      clearTimeout(menuTimer);
+      menuTimer = setTimeout(() => { menuClosing.value = false; }, 360);
+    }
+
+    function toggleMenu() {
+      if (menuOpen.value) {
+        closeMenu();
+        return;
+      }
+      clearTimeout(menuTimer);
+      menuClosing.value = false;
+      menuOpen.value = true;
+    }
+
+    function onMenuPointer(e) {
+      if (!menuOpen.value) return;
+      const t = e.target;
+      if (t?.closest?.('.sm-panel') || t?.closest?.('.sm-toggle')) return;
+      closeMenu();
+    }
+
+    function onMenuKey(e) {
+      if (e.key === 'Escape') closeMenu();
+    }
 
     function go(id) {
       location.hash = '#/' + id;
+      closeMenu();
     }
 
     async function logout() {
@@ -140,48 +173,49 @@ export default {
         booting.value = false;
       }
       window.addEventListener('hashchange', () => parseRoute());
+      document.addEventListener('mousedown', onMenuPointer);
+      window.addEventListener('keydown', onMenuKey);
     });
 
-    // 顶栏筛选变化时通知当前页（简单：改 hash 触发不了，靠 key 重挂载）
-    const viewKey = ref(0);
-    watch(() => [state.shop, state.days, state.custom, state.start, state.end, state.view], () => {
-      viewKey.value += 1;
+    onUnmounted(() => {
+      clearTimeout(menuTimer);
+      document.removeEventListener('mousedown', onMenuPointer);
+      window.removeEventListener('keydown', onMenuKey);
     });
-    window.addEventListener('ec-refresh', () => { viewKey.value += 1; });
+
+    // 店铺/日期变更只异步刷数据，不再销毁重建整页组件
+    watch(() => [state.shop, state.days, state.custom, state.start, state.end], () => {
+      window.dispatchEvent(new CustomEvent('ec-refresh'));
+    });
+
+    function softRefresh() {
+      window.dispatchEvent(new CustomEvent('ec-refresh'));
+    }
 
     return {
-      state, VIEWS, booting, syncing, modal, currentView, label, viewKey,
-      go, logout, runSync, setDays, closeModal, toast,
+      state, navItems, booting, syncing, modal, currentView, label, viewLabel,
+      menuOpen, menuClosing, toggleLines,
+      go, logout, runSync, setDays, closeModal, toast, toggleMenu, softRefresh,
     };
   },
   template: `
   <Login v-if="!state.user && !booting" />
   <div v-else-if="booting" class="login-wrap"><div class="empty">启动中…</div></div>
   <div v-else class="app">
-    <aside class="sidebar">
-      <div class="side-brand">
-        <span class="brand-mark sm">圆</span>
-        <div class="name">
-          <strong>中极圆</strong>
-          <span>多店运营中台</span>
-        </div>
-      </div>
-      <nav class="nav">
-        <a v-for="v in VIEWS" :key="v.id" href="javascript:;"
-           :class="{ on: state.view === v.id }" @click="go(v.id)">{{ v.label }}</a>
-      </nav>
-      <div class="side-foot">
-        <div v-if="state.demo" class="badge-demo">演示数据</div>
-        <button class="btn ghost sm" style="color:#c9c0b5;border-color:#3a342e" @click="logout">退出登录</button>
-      </div>
-    </aside>
     <main class="main">
       <header class="topbar">
+        <div class="top-brand">
+          <img class="logo-mark" src="/img/logo-sm.png?v=20261210k" alt="中极圆" width="36" height="36">
+          <div class="name">
+            <strong>中极圆</strong>
+            <span>{{ viewLabel }}</span>
+          </div>
+        </div>
         <div class="filters">
-          <div class="seg" v-show="state.view !== 'roi'">
-            <button :class="{ on: !state.custom && state.days === 1 }" @click="setDays(1)">今日</button>
-            <button :class="{ on: !state.custom && state.days === 7 }" @click="setDays(7)">近 7 天</button>
-            <button :class="{ on: !state.custom && state.days === 30 }" @click="setDays(30)">近 30 天</button>
+          <div class="jelly-radio" v-show="state.view !== 'roi'" role="group" aria-label="时间范围">
+            <button type="button" class="jelly-chip" :class="{ on: !state.custom && state.days === 1 }" @click="setDays(1)">今日</button>
+            <button type="button" class="jelly-chip" :class="{ on: !state.custom && state.days === 7 }" @click="setDays(7)">近 7 天</button>
+            <button type="button" class="jelly-chip" :class="{ on: !state.custom && state.days === 30 }" @click="setDays(30)">近 30 天</button>
           </div>
           <select v-model="state.shop">
             <option value="">全部店铺</option>
@@ -190,14 +224,53 @@ export default {
           <span class="muted small">{{ label }}</span>
         </div>
         <div class="top-actions">
-          <button class="btn ghost sm" @click="viewKey++">刷新</button>
+          <button class="btn ghost sm" @click="softRefresh">刷新</button>
           <button class="btn primary sm" :disabled="syncing" @click="runSync">{{ syncing ? '同步中…' : '同步数据' }}</button>
         </div>
       </header>
       <section class="view">
-        <component :is="currentView" :key="state.view + '-' + viewKey" />
+        <component :is="currentView" :key="state.view" />
       </section>
     </main>
+
+    <div class="sm-scope" :class="{ 'is-open': menuOpen, 'is-closing': menuClosing }">
+      <div class="sm-prelayers" aria-hidden="true">
+        <div class="sm-prelayer" style="background:#839992"></div>
+        <div class="sm-prelayer" style="background:#173130"></div>
+      </div>
+      <aside class="sm-panel" :aria-hidden="menuOpen ? 'false' : 'true'">
+        <div class="sm-panel-inner">
+          <ul class="sm-panel-list" data-numbering>
+            <li v-for="(v, i) in navItems" :key="v.id" class="sm-panel-itemWrap">
+              <a href="javascript:;" class="sm-panel-item" :class="{ active: state.view === v.id }" :style="{ '--i': i }" @click="go(v.id)">
+                <span class="sm-panel-itemLabel">{{ v.label }}</span>
+              </a>
+            </li>
+          </ul>
+          <div class="sm-socials">
+            <p class="sm-socials-title">账户</p>
+            <div class="sm-socials-list">
+              <span class="sm-socials-link is-static">{{ state.user && state.user.username }}</span>
+              <button type="button" class="sm-socials-link" @click="logout">退出登录</button>
+              <span v-if="state.demo" class="sm-socials-link is-static">演示数据</span>
+            </div>
+          </div>
+        </div>
+      </aside>
+      <div class="sm-header">
+        <button type="button" class="sm-toggle" :aria-expanded="menuOpen ? 'true' : 'false'" aria-label="菜单" @click.stop="toggleMenu">
+          <span class="sm-toggle-textWrap" aria-hidden="true">
+            <span class="sm-toggle-textInner">
+              <span v-for="(line, i) in toggleLines" :key="i" class="sm-toggle-line">{{ line }}</span>
+            </span>
+          </span>
+          <span class="sm-icon" aria-hidden="true">
+            <span class="sm-icon-line h"></span>
+            <span class="sm-icon-line v"></span>
+          </span>
+        </button>
+      </div>
+    </div>
   </div>
 
   <div v-if="state.toast.show" class="toast" :class="state.toast.type">{{ state.toast.msg }}</div>

@@ -1,4 +1,4 @@
-﻿import { ref, inject } from '../vue-api.js';
+﻿import { ref, onMounted, onUnmounted, inject } from '../vue-api.js';
 import { api } from '../api.js';
 import { state } from '../store.js';
 
@@ -32,22 +32,48 @@ export default {
       }
     }
 
-    return { username, password, hint, hintErr, loading, submit };
+    const phrases = ['亏不亏。', '该不该投。', '哪条在亏。', '先做什么。'];
+    const phraseIndex = ref(0);
+    let spinTimer = null;
+    onMounted(() => {
+      spinTimer = setInterval(() => {
+        phraseIndex.value = (phraseIndex.value + 1) % phrases.length;
+      }, 2200);
+    });
+    onUnmounted(() => clearInterval(spinTimer));
+    return { username, password, hint, hintErr, loading, submit, phrases, phraseIndex };
   },
   template: `
   <div class="login-wrap">
+    <div class="aurora" aria-hidden="true"></div>
     <div class="login-stage">
       <div class="login-hero">
-        <div class="eyebrow">Zhongjiyuan Ops</div>
-        <h1>中极圆<br>多店运营中台</h1>
-        <p class="lead">确定性核算管住不亏钱，一日编排排出先做什么，人工确认后再改线上。拼多多多店 · 本机部署。</p>
+        <img class="hero-logo" src="/img/logo.png?v=20261210k" alt="中极圆" width="88" height="88">
+        <div class="eyebrow">Plasma · Quiet Finance</div>
+        <h1 class="split-text" :aria-label="'先看清' + phrases[phraseIndex]">
+          <span class="split-line">先看清</span>
+          <span class="split-line">
+            <span class="rotator">
+              <span class="rot-word" :key="phraseIndex">
+                <span class="rot-ch" v-for="(ch, i) in phrases[phraseIndex]" :key="phraseIndex + '-' + i"
+                  :style="{ animationDelay: (i * 28) + 'ms' }">{{ ch }}</span>
+              </span>
+            </span>
+          </span>
+        </h1>
+        <p class="lead">中极圆多店作战台。保本投产、规格拼单价、推广后贡献，确认后才改线上。</p>
+        <div class="hero-tags">
+          <span class="badge badge-secondary">决策 × 盈亏</span>
+          <span class="badge badge-ghost">规格拼单价</span>
+          <span class="badge badge-ghost">可回滚</span>
+        </div>
       </div>
       <form class="login-card" @submit.prevent="submit" autocomplete="off">
         <div class="brand-row">
-          <span class="brand-mark">圆</span>
+          <img class="logo-mark" src="/img/logo-sm.png?v=20261210k" alt="" width="44" height="44">
           <div>
-            <strong style="font-size:15px">进入作战台</strong>
-            <div class="muted small">日报 / 投产 / 决策 / 交付</div>
+            <strong style="font-size:15px;font-family:var(--font-display)">进入作战台</strong>
+            <div class="muted small">作战 · 决策盈亏 · 商品核算</div>
           </div>
         </div>
         <label>用户名

@@ -313,15 +313,16 @@ def load_prices_and_costs(shop_id: int, shop_path: str,
         # 算成本只用「商品编码 / 系统商品编码」，不要用线上款式编码（常为品牌名如「新的」）
         "code": _find(header, ("商品编码", "系统商品编码", "商家编码", "sku编码")),
         "sys_code": _find(header, ("系统商品编码",)),
-        "price": _find(header, ("拼单价", "店铺售价", "售价", "价格", "price")),
-        "list_price": _find(header, ("店铺售价", "标价")),
+        # 售价/到手价一律按拼单价；没有拼单价再退回店铺售价
+        "pin_price": _find(header, ("拼单价",)),
+        "list_price": _find(header, ("店铺售价", "标价", "售价", "价格", "price")),
         "stock": _find(header, ("线上库存", "库存", "现货库存数", "stock")),
         "onsale": _find(header, ("店铺链接是否上架", "是否上架", "上架")),
     }
     if col["goods_id"] is None:
         return {"ok": False, "error": "售价表缺少「商品ID」", "rows": 0}
-    if col["price"] is None and col["list_price"] is None:
-        return {"ok": False, "error": "售价表缺少「拼单价/店铺售价」", "rows": 0}
+    if col["pin_price"] is None and col["list_price"] is None:
+        return {"ok": False, "error": "售价表缺少「拼单价」", "rows": 0}
 
     display_name = None
     now = now_iso()
@@ -345,12 +346,14 @@ def load_prices_and_costs(shop_id: int, shop_path: str,
             code = _cell(row, col["code"]) or _cell(row, col["sys_code"])
             sys_name = _cell(row, col["sys_name"]) if col["sys_name"] is not None else ""
             online_name = _cell(row, col["online_name"]) if col["online_name"] is not None else ""
-            # 名称跟编码走：系统商品名称 > 编码本身 > 线上标题
-            name = sys_name or code or online_name or str(goods_id)
-            group = _yuan_fen(_cell(row, col["price"])) if col["price"] is not None else 0
-            listed = _yuan_fen(_cell(row, col["list_price"])) if col["list_price"] is not None else group
-            if not group:
-                group = listed
+            # 推广/订单唯一键是商品ID：展示名用线上标题区分链接；
+            # 商品编码只写入 goods_sn，用来对齐成本（系统商品名称进成本行）。
+            name = online_name or sys_name or code or str(goods_id)
+            code_name = sys_name or code or name
+            pin = _yuan_fen(_cell(row, col["pin_price"])) if col["pin_price"] is not None else 0
+            listed = _yuan_fen(_cell(row, col["list_price"])) if col["list_price"] is not None else 0
+            # 售价、到手价都按拼单价；缺拼单价才用店铺售价兜底
+            sell = pin or listed
             stock = _to_int(_cell(row, col["stock"]))
             onsale_raw = _cell(row, col["onsale"])
             is_onsale = 0 if onsale_raw in {"否", "下架", "0", "false", "False"} else 1
@@ -376,7 +379,7 @@ def load_prices_and_costs(shop_id: int, shop_path: str,
                 "  ELSE goods.group_price END, "
                 "stock=excluded.stock, is_onsale=excluded.is_onsale, "
                 "updated_at=excluded.updated_at",
-                (goods_id, shop_id, name, code or None, listed or group, group, stock, is_onsale, now),
+                (goods_id, shop_id, name, code or None, sell, sell, stock, is_onsale, now),
             )
             goods_n += 1
 
@@ -389,12 +392,12 @@ def load_prices_and_costs(shop_id: int, shop_path: str,
                         missing_codes.append(m)
                 continue
             fen = cost_formula.yuan_to_fen(resolved["yuan"])
-            # 成本行按商品编码落库；名称也用编码侧名称，便于核对
+            # 成本按商品编码落库；sku_name 用系统商品名称；sell_price 存该规格拼单价
             conn.execute(
                 """INSERT INTO sku_cost(shop_id, sku_code, sku_name, goods_id, cost_price, pack_cost,
-                                        ship_cost, source, updated_at)
-                   VALUES(?,?,?,?,?,?,0,'file',?)""",
-                (shop_id, code, name, goods_id, fen, 0, now),
+                                        ship_cost, sell_price, source, updated_at)
+                   VALUES(?,?,?,?,?,?,0,?,'file',?)""",
+                (shop_id, code, code_name, goods_id, fen, 0, sell, now),
             )
             cost_n += 1
 
@@ -446,9 +449,14 @@ def _import_orders_file(shop_id: int, path: str) -> int:
         "goods_id": _find(header, ("商品id", "goods_id", "goodsid")),
         "name": _find(header, ("商品", "商品名称", "品名", "title")),
         "spec": _find(header, ("商品规格", "规格", "sku")),
+        # 一链多规格：用此列对齐售价/成本表「商品编码」，勿只用商品ID估毛利
+        "sku_code": _find(
+            header,
+            ("商家编码-规格维度", "商家编码规格维度", "规格编码", "sku编码", "sku_code", "商家编码"),
+        ),
         "qty": _find(header, ("商品数量(件)", "商品数量", "数量", "件数", "quantity")),
         "pay": _find(header, ("商家实收金额(元)", "商家实收金额", "实付金额", "实付", "支付金额", "成交金额")),
-        "time": _find(header, ("成交时间", "支付时间", "创建时间", "下单时间")),
+        "time": _find(header, ("订单成交时间", "成交时间", "支付时间", "创建时间", "下单时间")),
     }
     if col["goods_id"] is None:
         raise ValueError("订单表缺少「商品id」")
@@ -468,23 +476,29 @@ def _import_orders_file(shop_id: int, path: str) -> int:
             pay = _yuan_fen(_cell(row, col["pay"]))
             name = _cell(row, col["name"])
             spec = _cell(row, col["spec"])
+            sku_code = (_cell(row, col["sku_code"]) or "").strip() or None
             sn = _cell(row, col["sn"])
             if not sn:
-                digest = hashlib.md5(f"{shop_id}|{day}|{goods_id}|{i}|{pay}|{qty}|{spec}".encode()).hexdigest()[:12]
+                digest = hashlib.md5(
+                    f"{shop_id}|{day}|{goods_id}|{i}|{pay}|{qty}|{spec}|{sku_code or ''}".encode()
+                ).hexdigest()[:12]
                 sn = f"F-{day}-{goods_id}-{digest}"
             created = f"{day}T12:00:00"
             if col["time"] is not None and _cell(row, col["time"]):
                 raw_t = _cell(row, col["time"]).replace("/", "-")
                 created = raw_t[:19] if len(raw_t) >= 19 else f"{raw_t[:10]}T12:00:00"
             conn.execute(
-                "INSERT INTO orders(order_sn, shop_id, goods_id, goods_name, sku_id, spec, quantity, "
+                "INSERT INTO orders(order_sn, shop_id, goods_id, goods_name, sku_id, spec, sku_code, quantity, "
                 "order_amount, pay_amount, refund_amount, order_status, status_desc, after_sales, "
-                "created_time, confirm_time, sync_at) VALUES(?,?,?,?,NULL,?,?,?,?,0,NULL,NULL,0,?,NULL,?) "
+                "created_time, confirm_time, sync_at) VALUES(?,?,?,?,NULL,?,?,?,?,?,0,NULL,NULL,0,?,NULL,?) "
                 "ON CONFLICT(order_sn) DO UPDATE SET "
                 "shop_id=excluded.shop_id, goods_id=excluded.goods_id, goods_name=excluded.goods_name, "
-                "spec=excluded.spec, quantity=excluded.quantity, order_amount=excluded.order_amount, "
+                "spec=excluded.spec, "
+                "sku_code=CASE WHEN IFNULL(TRIM(excluded.sku_code),'')!='' "
+                "THEN excluded.sku_code ELSE orders.sku_code END, "
+                "quantity=excluded.quantity, order_amount=excluded.order_amount, "
                 "pay_amount=excluded.pay_amount, created_time=excluded.created_time, sync_at=excluded.sync_at",
-                (sn, shop_id, goods_id, name, spec or None, qty, pay, pay, created, now),
+                (sn, shop_id, goods_id, name, spec or None, sku_code, qty, pay, pay, created, now),
             )
             n += 1
     return n
@@ -587,8 +601,11 @@ def wipe_virtual_data() -> dict[str, Any]:
     """去掉演示/虚拟店铺与示例数据。"""
     demo.clear_demo()
     removed = db.execute("DELETE FROM shops WHERE is_demo = 1 OR mall_name LIKE '%示例%' OR owner_id LIKE '%示例%'")
-    # 孤儿成本（无店铺且非 shared）保留 shared；演示残留 proposals 等由 clear_demo 处理
-    return {"cleared_demo": True, "removed_shops": removed}
+    # 演示成本会污染真实「双桥」等搜索与毛利
+    orphan_cost = db.execute(
+        "DELETE FROM sku_cost WHERE source = 'demo' OR goods_id BETWEEN 10001 AND 10999"
+    )
+    return {"cleared_demo": True, "removed_shops": removed, "removed_demo_costs": orphan_cost}
 
 
 def refresh(account: str | None = None, shop_name: str | None = None,

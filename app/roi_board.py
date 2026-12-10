@@ -268,6 +268,8 @@ def build(as_of: str | None = None, shop_id: int | None = None) -> dict:
     floor = float(p["min_margin"])
     target = float(p["target_margin"])
     costs = costing.cost_map()
+    # 优先用近区间订单规格混合毛利，避免一链多 SKU 用错成本
+    order_mix = costing.economics_by_order_mix(p_start, d, shop_id, p)
     meta = _goods_meta(shop_id)
     sales = _sales(shop_id, p_start, d)
     alloc = overhead.allocation_map(d)
@@ -283,11 +285,16 @@ def build(as_of: str | None = None, shop_id: int | None = None) -> dict:
             if p_start <= day <= p_end:
                 qty7 += cell["qty"]
         avg7 = qty7 / AVG_DAYS
-        price = info.get("price") or 0
-        eco = costing.economics(price, costs.get(gid), p) if price else {
-            "has_cost": False, "margin": 0, "margin_rate": None,
-            "breakeven_roi": None, "floor_price": 0,
-        }
+        mix = order_mix.get(gid)
+        if mix:
+            eco = mix
+            price = mix.get("price") or info.get("price") or 0
+        else:
+            price = info.get("price") or 0
+            eco = costing.economics(price, costs.get(gid), p) if price else {
+                "has_cost": False, "margin": 0, "margin_rate": None,
+                "breakeven_roi": None, "floor_price": 0,
+            }
         pace = max(avg7, qty_y)
         stock = info.get("stock") or 0
         stock_days = round(stock / pace, 1) if pace > 0 else None

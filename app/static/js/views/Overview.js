@@ -1,8 +1,9 @@
-﻿import { ref, onMounted, inject } from '../vue-api.js';
+﻿import { ref, inject } from '../vue-api.js';
 import { api } from '../api.js';
 import { queryString } from '../store.js';
 import { money, num, deltaClass, deltaText } from '../format.js';
 import { lineChart, hBars } from '../charts.js';
+import { useDataLoad } from '../refresh.js';
 
 export default {
   name: 'OverviewView',
@@ -14,8 +15,8 @@ export default {
     const topHtml = ref('');
     const toast = inject('toast');
 
-    async function load() {
-      loading.value = true;
+    async function load({ soft = false } = {}) {
+      if (!soft || !data.value) loading.value = true;
       err.value = '';
       try {
         const d = await api('/api/overview?' + queryString());
@@ -43,11 +44,11 @@ export default {
       }
     }
 
-    onMounted(load);
+    useDataLoad(load);
     return { loading, err, data, chartHtml, topHtml, money, num, deltaClass, deltaText, load };
   },
   template: `
-  <div v-if="loading" class="card"><div class="empty">加载中…</div></div>
+  <div v-if="loading && !data" class="card"><div class="empty">加载中…</div></div>
   <div v-else-if="err" class="card"><div class="empty">加载失败：{{ err }}</div></div>
   <template v-else-if="data">
     <div class="grid kpi fade-enter">

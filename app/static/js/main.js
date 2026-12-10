@@ -1,4 +1,4 @@
-﻿import { createApp } from './vue-api.js?v=20261210d';
-import App from './App.js?v=20261210d';
+import { createApp } from './vue-api.js';
+import App from './App.js';
 
 createApp(App).mount('#app');

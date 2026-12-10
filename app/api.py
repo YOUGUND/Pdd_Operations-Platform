@@ -367,14 +367,22 @@ def ad_review(q: dict) -> dict:
     if shop_id:
         where += " AND shop_id = ?"
         args.append(shop_id)
+    # 唯一键=商品ID（文件入库时 plan_id=goods_id），不要按名称聚合
     plans = db.query(
-        f"""SELECT plan_id, plan_name, scene, SUM(cost) AS cost, SUM(gmv) AS gmv,
+        f"""SELECT plan_id,
+                   MAX(plan_name) AS plan_name,
+                   MAX(scene) AS scene,
+                   SUM(cost) AS cost, SUM(gmv) AS gmv,
                    SUM(impression) AS impression, SUM(click) AS click, SUM(order_num) AS order_num
-            FROM ad_daily WHERE 1=1 {where} GROUP BY plan_id, plan_name ORDER BY cost DESC""",
+            FROM ad_daily WHERE 1=1 {where}
+            GROUP BY plan_id
+            ORDER BY cost DESC""",
         args,
     )
     costs = costing_mod.cost_map()
     param = params_mod.coerce_rates(params_mod.load())
+    # 订单规格加权：商家编码-规格维度 ↔ 商品编码，避免一链多 SKU 用错成本
+    order_mix = costing_mod.economics_by_order_mix(start, end, shop_id, param)
     # 文件源里 plan_id = 商品ID；也兼容 goods 表名
     goods_meta = {
         int(r["goods_id"]): dict(r)
@@ -390,12 +398,22 @@ def ad_review(q: dict) -> dict:
         roi = round(gmv / cost, 2) if cost else 0.0
         gid = int(p["plan_id"] or 0)
         meta = goods_meta.get(gid) or {}
-        price = meta.get("group_price") or meta.get("price") or 0
-        cost_row = costs.get(gid)
-        has_cost = bool(cost_row) and bool(price)
-        eco = costing_mod.economics(price, cost_row, param) if has_cost else {
-            "has_cost": False, "margin": 0, "margin_rate": None, "breakeven_roi": None,
-        }
+        mix = order_mix.get(gid)
+        cost_row = None
+        if mix:
+            eco = mix
+            has_cost = True
+            price = mix.get("price") or 0
+            cost_row = mix.get("cost_row")
+            cost_source = "order_mix"
+        else:
+            price = meta.get("group_price") or meta.get("price") or 0
+            cost_row = costs.get(gid)
+            has_cost = bool(cost_row) and bool(price)
+            eco = costing_mod.economics(price, cost_row, param) if has_cost else {
+                "has_cost": False, "margin": 0, "margin_rate": None, "breakeven_roi": None,
+            }
+            cost_source = "goods_sn" if has_cost else None
         sid = meta.get("shop_id")
         a = alloc.get(sid) or {}
         true_be = None
@@ -404,14 +422,17 @@ def ad_review(q: dict) -> dict:
             tb = overhead_mod.true_breakeven(price, eco["margin"], a.get("per_unit_fen") or 0)
             true_be = tb.get("true_breakeven_roi")
         # 拆开算：货本毛利贡献 / 推广花费 / 推广后净贡献
-        # 净贡献 = 净成交×毛利率 − 花费；可为负，且可能 |净贡献| > 花费（货本倒挂时）
+        # 净贡献 = 净成交×毛利率 − 花费；毛利率优先用订单规格销量加权
         est_gross = None
         est_profit = None
         if has_cost and eco.get("margin_rate") is not None:
             est_gross = int(round(gmv * (eco["margin_rate"] / 100.0)))
             est_profit = int(est_gross - cost)
-        unit_cost = (cost_row["cost_price"] if cost_row else 0) + (
-            cost_row["pack_cost"] if cost_row else 0) + (cost_row["ship_cost"] if cost_row else 0)
+        if cost_row:
+            unit_cost = (cost_row.get("cost_price") or 0) + (cost_row.get("pack_cost") or 0) + (
+                cost_row.get("ship_cost") or 0)
+        else:
+            unit_cost = eco.get("cost") or 0
         status = "no_cost"
         status_label = "缺成本"
         if has_cost:
@@ -427,19 +448,33 @@ def ad_review(q: dict) -> dict:
                 status, status_label = "edge", "贴着保本"
             else:
                 status, status_label = "profit", "赚钱"
-        # 展示名按商品编码：优先本地 goods_name（入库已用系统商品名称），再回退推广表计划名
+        # 推广唯一键=商品ID：名称用链接标题；编码用订单主销规格或成本行
         display_name = meta.get("goods_name") or p["plan_name"] or (str(gid) if gid else "未命名")
         goods_sn = (meta.get("goods_sn") or "").strip() or None
+        cost_sku = None
+        if mix:
+            cost_sku = mix.get("cost_sku")
+        elif cost_row:
+            cost_sku = cost_row.get("sku_code")
+        code_label = None
+        if cost_row:
+            code_label = (cost_row.get("sku_name") or cost_row.get("sku_code") or "").strip() or None
+        if mix and mix.get("mix_skus", 0) > 1:
+            code_label = (
+                f"{cost_sku} 等{mix['mix_skus']}规格" if cost_sku else f"{mix['mix_skus']}规格混合"
+            )
         plan_rows.append({
             "plan_id": p["plan_id"], "plan_name": display_name,
             "goods_id": gid or None, "goods_sn": goods_sn,
+            "code_name": code_label or cost_sku or goods_sn,
             "scene": p["scene"],
             "cost": cost, "gmv": gmv, "net_gmv": gmv, "roi": roi,
             "breakeven_roi": be, "true_breakeven_roi": true_be,
             "margin_rate": eco.get("margin_rate") if has_cost else None,
             "unit_price": price if has_cost else None,
             "unit_cost": unit_cost if has_cost else None,
-            "cost_sku": (cost_row.get("sku_code") if cost_row else None),
+            "cost_sku": cost_sku,
+            "cost_source": cost_source,
             "est_gross": est_gross,
             "est_profit": est_profit,
             "status": status, "status_label": status_label,
@@ -525,6 +560,12 @@ def ad_review(q: dict) -> dict:
 
 
 def goods_list(q: dict) -> dict:
+    """商品列表按「链接 × 规格编码」展开。
+
+    售价表同一商品ID常有多行规格（拼单价/成本各不同）；若只按 goods_id 聚合，
+    搜索「双桥」会只剩十几条链接，规格被吃掉。这里以 sku_cost(file) 展开，
+    无成本行的链接仍保留一行。
+    """
     from . import costing as costing_mod
     from . import params as params_mod
 
@@ -535,46 +576,68 @@ def goods_list(q: dict) -> dict:
     shop_id = int(q["shop"]) if str(q.get("shop", "")).isdigit() and int(q.get("shop") or 0) else None
     where, args = " WHERE 1=1 ", []
     if keyword:
-        where += " AND (g.goods_name LIKE ? OR g.goods_sn LIKE ? OR CAST(g.goods_id AS TEXT) LIKE ?)"
-        args += [f"%{keyword}%"] * 3
+        where += (
+            " AND (g.goods_name LIKE ? OR g.goods_sn LIKE ? OR CAST(g.goods_id AS TEXT) LIKE ?"
+            " OR IFNULL(c.sku_code,'') LIKE ? OR IFNULL(c.sku_name,'') LIKE ?)"
+        )
+        args += [f"%{keyword}%"] * 5
     if shop_id:
         where += " AND g.shop_id = ?"
         args.append(shop_id)
+    # 优先文件导入的规格行；同一链接下手工成本不重复占位
     rows = db.query(
-        f"""SELECT g.*, s.mall_name AS shop_name,
+        f"""SELECT g.goods_id, g.goods_name, g.goods_sn, g.price, g.group_price,
+                   g.stock, g.sold_quantity, g.is_onsale, s.mall_name AS shop_name,
+                   c.id AS cost_id, c.sku_code, c.sku_name, c.cost_price, c.pack_cost,
+                   c.ship_cost, c.sell_price, c.source AS cost_source,
                    COALESCE((SELECT SUM(o.quantity) FROM orders o
                              WHERE o.goods_id = g.goods_id AND date({STAT_TIME}) BETWEEN ? AND ?),0) AS qty30,
                    COALESCE((SELECT SUM(o.pay_amount) FROM orders o
                              WHERE o.goods_id = g.goods_id AND date({STAT_TIME}) BETWEEN ? AND ?),0) AS gmv30
-            FROM goods g JOIN shops s ON s.id = g.shop_id {where}
-            ORDER BY gmv30 DESC""",
+            FROM goods g
+            JOIN shops s ON s.id = g.shop_id
+            LEFT JOIN sku_cost c ON c.goods_id = g.goods_id AND c.source = 'file'
+            {where}
+            ORDER BY gmv30 DESC, g.goods_id, c.sku_code""",
         [start30, end, start30, end] + args,
     )
-    costs = costing_mod.cost_map()
     param = params_mod.coerce_rates(params_mod.load())
     out = []
     for g in rows:
         daily = (g["qty30"] or 0) / 30.0
         days = round(g["stock"] / daily, 1) if daily > 0 else None
         gid = g["goods_id"]
-        code = (g["goods_sn"] or "").strip()
-        cost_row = costs.get(gid)
-        price = g["group_price"] or g["price"] or 0
+        code = (g["sku_code"] or g["goods_sn"] or "").strip()
+        cost_row = None
+        if g["cost_id"] is not None:
+            cost_row = {
+                "sku_code": g["sku_code"],
+                "sku_name": g["sku_name"],
+                "cost_price": g["cost_price"] or 0,
+                "pack_cost": g["pack_cost"] or 0,
+                "ship_cost": g["ship_cost"] or 0,
+                "source": g["cost_source"],
+            }
+        # 规格自己的拼单价优先，否则退回链接级到手价
+        price = g["sell_price"] or g["group_price"] or g["price"] or 0
         eco = costing_mod.economics(price, cost_row, param) if cost_row and price else None
         match = "缺编码"
         if code and cost_row:
-            match = "编码对齐" if (cost_row.get("sku_code") or "").strip() == code else "成本已绑"
+            match = "编码对齐"
         elif code and not cost_row:
             match = "缺成本"
         elif cost_row and not code:
             match = "有成本无编码"
         out.append({
             "goods_id": gid,
+            "row_key": f"{gid}:{code or g['cost_id'] or 0}",
             "goods_sn": code or None,
-            "goods_name": g["goods_name"],  # 入库时已按商品编码侧名称
+            "goods_name": g["goods_name"],  # 链接标题（商品ID维度）
+            "code_name": (g["sku_name"] if g["sku_name"] else None) or code or None,
             "cost_sku": (cost_row.get("sku_code") if cost_row else None),
             "shop_name": g["shop_name"],
-            "price": g["price"], "group_price": g["group_price"],
+            "price": price,
+            "group_price": price,
             "unit_cost": eco["cost"] if eco else None,
             "margin": eco["margin"] if eco else None,
             "margin_rate": eco["margin_rate"] if eco else None,

@@ -1,17 +1,20 @@
 ﻿import { reactive } from './vue-api.js';
 import { ymd } from './format.js';
 
+/** 导航：决策中枢与推广盈亏合并为「决策与盈亏」 */
 export const VIEWS = [
-  { id: 'overview', label: '概览' },
-  { id: 'roi', label: '今日作战' },
-  { id: 'decision', label: '决策中心' },
-  { id: 'report', label: '日报 / 周报' },
-  { id: 'ad', label: '推广盈亏' },
-  { id: 'goods', label: '商品' },
-  { id: 'costs', label: '成本与毛利' },
-  { id: 'competitors', label: '竞品价格' },
-  { id: 'settings', label: '设置' },
+  { id: 'overview', label: '概览', group: '日常' },
+  { id: 'roi', label: '今日作战', group: '日常' },
+  { id: 'hub', label: '决策与盈亏', group: '日常' },
+  { id: 'report', label: '日报 / 周报', group: '日常' },
+  { id: 'goods', label: '商品', group: '商品' },
+  { id: 'costs', label: '成本与毛利', group: '商品' },
+  { id: 'competitors', label: '竞品价格', group: '商品' },
+  { id: 'settings', label: '设置', group: '系统' },
 ];
+
+/** 旧路由兼容 */
+const ALIASES = { decision: 'hub', ad: 'hub' };
 
 export const state = reactive({
   user: null,
@@ -64,8 +67,25 @@ export function rangeLabel() {
 }
 
 export function parseRoute() {
-  const hash = (location.hash || '#/overview').replace(/^#\/?/, '');
-  const id = VIEWS.some((v) => v.id === hash) ? hash : 'overview';
+  const raw = (location.hash || '#/overview').replace(/^#\/?/, '');
+  const mapped = ALIASES[raw] || raw;
+  const id = VIEWS.some((v) => v.id === mapped) ? mapped : 'overview';
   state.view = id;
+  if (mapped !== raw && location.hash) {
+    location.replace('#/' + mapped);
+  }
   return id;
+}
+
+export function navGroups() {
+  const groups = [];
+  let cur = null;
+  for (const v of VIEWS) {
+    if (!cur || cur.name !== v.group) {
+      cur = { name: v.group, items: [] };
+      groups.push(cur);
+    }
+    cur.items.push(v);
+  }
+  return groups;
 }

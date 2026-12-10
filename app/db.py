@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS orders (
     goods_name     TEXT,
     sku_id         INTEGER,
     spec           TEXT,
+    sku_code       TEXT,                       -- 商家编码-规格维度，对齐售价/成本「商品编码」
     quantity       INTEGER NOT NULL DEFAULT 1,
     order_amount   INTEGER NOT NULL DEFAULT 0,  -- 订单金额，分
     pay_amount     INTEGER NOT NULL DEFAULT 0,  -- 实付金额，分
@@ -158,6 +159,7 @@ CREATE TABLE IF NOT EXISTS sku_cost (
     cost_price INTEGER NOT NULL DEFAULT 0,   -- 采购成本，分
     pack_cost  INTEGER NOT NULL DEFAULT 0,   -- 包材，分
     ship_cost  INTEGER NOT NULL DEFAULT 0,   -- 均摊运费，分
+    sell_price INTEGER NOT NULL DEFAULT 0,   -- 该规格拼单价（分）；一链多规格各自不同
     source     TEXT NOT NULL DEFAULT 'manual', -- jst / csv / manual
     updated_at TEXT NOT NULL
 );
@@ -306,6 +308,8 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     ("shops", "ad_sync", "TEXT NOT NULL DEFAULT 'weekly'"),  # daily/weekly/monthly/off
     ("shops", "shop_code", "TEXT"),                         # 报表文件名里用来认店
     ("ad_daily", "batch_id", "INTEGER"),                    # 来源导入批次
+    ("sku_cost", "sell_price", "INTEGER NOT NULL DEFAULT 0"),  # 规格拼单价（分）
+    ("orders", "sku_code", "TEXT"),                         # 商家编码-规格维度 ↔ 商品编码
 ]
 
 
@@ -332,6 +336,8 @@ def migrate(conn: sqlite3.Connection) -> None:
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_sku_cost_shop_code_gid "
             "ON sku_cost(IFNULL(shop_id, -1), sku_code, IFNULL(goods_id, 0))"
         )
+    if "idx_orders_sku_code" not in indexes:
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_orders_sku_code ON orders(sku_code)")
 
 
 def connect() -> sqlite3.Connection:

@@ -63,6 +63,12 @@ def _pick(data: dict, *keys, default=None):
 
 
 def map_order(item: dict, shop_id: int) -> tuple:
+    sku_code = _pick(
+        item,
+        "outer_id", "outerId", "outer_goods_id", "sku_code", "skuCode",
+        "merchant_sku_code", default="",
+    )
+    sku_code = str(sku_code or "").strip() or None
     return (
         str(_pick(item, "order_sn", "orderSn", default="")),
         shop_id,
@@ -70,6 +76,7 @@ def map_order(item: dict, shop_id: int) -> tuple:
         _pick(item, "goods_name", "goodsName", default=""),
         _to_int(_pick(item, "sku_id", "skuId"), 0) or None,
         _pick(item, "spec", default=""),
+        sku_code,
         _to_int(_pick(item, "goods_quantity", "quantity", "goods_num"), 1) or 1,
         _to_int(_pick(item, "order_amount", "orderAmount"), 0),
         _to_int(_pick(item, "pay_amount", "payAmount"), 0),
@@ -84,12 +91,13 @@ def map_order(item: dict, shop_id: int) -> tuple:
 
 
 ORDER_UPSERT = """
-INSERT INTO orders(order_sn, shop_id, goods_id, goods_name, sku_id, spec, quantity,
+INSERT INTO orders(order_sn, shop_id, goods_id, goods_name, sku_id, spec, sku_code, quantity,
                    order_amount, pay_amount, refund_amount, order_status, status_desc,
                    after_sales, created_time, confirm_time, sync_at)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(order_sn) DO UPDATE SET
     goods_name = excluded.goods_name, quantity = excluded.quantity,
+    sku_code = COALESCE(excluded.sku_code, orders.sku_code),
     order_amount = excluded.order_amount, pay_amount = excluded.pay_amount,
     refund_amount = excluded.refund_amount, order_status = excluded.order_status,
     status_desc = excluded.status_desc, after_sales = excluded.after_sales,

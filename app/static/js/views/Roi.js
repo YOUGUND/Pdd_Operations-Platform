@@ -1,7 +1,8 @@
-﻿import { ref, computed, onMounted, inject } from '../vue-api.js';
+﻿import { ref, computed, inject } from '../vue-api.js';
 import { api } from '../api.js';
 import { state } from '../store.js';
 import { money, num, deltaClass, deltaText } from '../format.js';
+import { useDataLoad } from '../refresh.js';
 
 const BUCKETS = [
   { id: 'tighten', title: '先收', tone: 'danger', short: '提高投产或停投', hint: '毛利不够。提高目标投产比，或直接停投。' },
@@ -54,8 +55,8 @@ export default {
       return q;
     };
 
-    async function load() {
-      loading.value = true;
+    async function load({ soft = false } = {}) {
+      if (!soft || !board.value) loading.value = true;
       err.value = '';
       try {
         const q = shopQ();
@@ -160,7 +161,7 @@ export default {
       }
     }
 
-    onMounted(load);
+    useDataLoad(load);
     return {
       loading, err, board, today, advice, workflowNote, BUCKETS, bucketRows, statusLine,
       busyAdvise, busyFlow, busyDaily,
@@ -169,7 +170,7 @@ export default {
     };
   },
   template: `
-  <div v-if="loading" class="card"><div class="empty">加载中…</div></div>
+  <div v-if="loading && !board" class="card"><div class="empty">加载中…</div></div>
   <div v-else-if="err" class="card"><div class="empty">加载失败：{{ err }}</div></div>
   <template v-else-if="board">
     <div v-if="!board.synced" class="alert-item danger">
@@ -243,7 +244,7 @@ export default {
           </div>
           <div class="roi-advice">
             <div>{{ a.summary }}</div>
-            <div class="path" v-if="a.proposal_id"><a href="#/decision">去决策中心 #{{ a.proposal_id }}</a></div>
+            <div class="path" v-if="a.proposal_id"><a href="#/hub">去决策与盈亏 #{{ a.proposal_id }}</a></div>
             <div class="path" v-else-if="a.path">{{ a.path }}</div>
           </div>
         </div>

@@ -14,11 +14,15 @@ export async function api(path, opts = {}) {
     headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
     ...opts,
   });
-  if (res.status === 401) {
-    if (onUnauthorized) onUnauthorized();
-    throw new Error('登录已过期');
-  }
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    // 登录接口的 401 是账号或密码不对，不能一律写成「登录已过期」
+    if (data.code === 'bad_credentials') {
+      throw new Error(data.error || '用户名或密码不正确');
+    }
+    if (onUnauthorized) onUnauthorized();
+    throw new Error(data.error || '登录已过期');
+  }
   if (!res.ok) {
     if (data.code === 'must_change_password' && onMustChange) onMustChange();
     throw new Error(data.error || `请求失败（${res.status}）`);

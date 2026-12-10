@@ -1,8 +1,8 @@
-﻿import { ref, onMounted, inject } from '../vue-api.js?v=20261210d';
-import { api } from '../api.js?v=20261210d';
-import { queryString } from '../store.js?v=20261210d';
-import { money, num, deltaClass, deltaText } from '../format.js?v=20261210d';
-import { lineChart, hBars, chartColors } from '../charts.js?v=20261210d';
+import { ref, onMounted, inject } from '../vue-api.js';
+import { api } from '../api.js';
+import { queryString } from '../store.js';
+import { money, num, deltaClass, deltaText } from '../format.js';
+import { lineChart, hBars, chartColors } from '../charts.js';
 
 function statusClass(s) {
   if (s === 'loss') return 'danger';
@@ -113,9 +113,12 @@ export default {
             <td><span class="tag" :class="statusClass(p.status)">{{ p.status_label }}</span></td>
             <td>
               {{ p.plan_name || '未命名' }}
-              <div class="muted small" v-if="p.goods_sn">编码 {{ p.goods_sn }}</div>
-              <div class="muted small" v-if="p.goods_id">ID {{ p.goods_id }}</div>
-              <div class="muted small" v-if="p.cost_sku">成本 {{ p.cost_sku }} · {{ money(p.unit_cost) }}/件</div>
+              <div class="muted small"><b>商品ID</b> {{ p.goods_id || '—' }}</div>
+              <div class="muted small" v-if="p.cost_sku || p.code_name || p.goods_sn">
+                核算规格 {{ p.cost_sku || p.code_name || p.goods_sn }}
+                <span v-if="p.cost_source==='order_mix'"> · 按订单</span>
+                <span v-if="p.unit_cost != null"> · {{ money(p.unit_cost) }}/件</span>
+              </div>
             </td>
             <td>{{ p.scene || '—' }}</td>
             <td class="num">{{ money(p.cost) }}</td>

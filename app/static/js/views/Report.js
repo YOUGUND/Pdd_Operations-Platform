@@ -1,8 +1,9 @@
-﻿import { ref, onMounted, inject } from '../vue-api.js';
+﻿import { ref, inject } from '../vue-api.js';
 import { api } from '../api.js';
 import { state, queryString } from '../store.js';
 import { money, num, deltaClass, deltaText } from '../format.js';
 import { lineChart, hBars } from '../charts.js';
+import { useDataLoad } from '../refresh.js';
 
 export default {
   name: 'ReportView',
@@ -15,8 +16,8 @@ export default {
     const start = ref('');
     const end = ref('');
 
-    async function load() {
-      loading.value = true;
+    async function load({ soft = false } = {}) {
+      if (!soft || !data.value) loading.value = true;
       try {
         const d = await api('/api/report?' + queryString());
         data.value = d;
@@ -44,14 +45,14 @@ export default {
       state.custom = true;
       state.start = start.value;
       state.end = end.value;
-      load();
+      load({ soft: true });
     }
 
-    onMounted(load);
+    useDataLoad(load);
     return { loading, data, chartHtml, weekHtml, start, end, money, num, deltaClass, deltaText, apply, queryString };
   },
   template: `
-  <div v-if="loading" class="card"><div class="empty">加载中…</div></div>
+  <div v-if="loading && !data" class="card"><div class="empty">加载中…</div></div>
   <template v-else-if="data">
     <div class="card">
       <div class="card-head">

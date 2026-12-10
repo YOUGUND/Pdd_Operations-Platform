@@ -1,24 +1,65 @@
+/* 中极圆 · Plasma 静奢金融风
+ * 色板：墨 #171817、纸 #EEF0EC、深青 #173130、灰绿 #839992
+ */
+@import url("https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600&family=Noto+Sans+SC:wght@400;500;600;700&family=Noto+Serif+SC:wght@600;700;900&family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Syne:wght@600;700;800&display=swap");
+
 :root {
-  --bg: #f3efe8;
-  --bg-deep: #ebe4d8;
-  --card: #fffcf7;
-  --text: #1c1916;
-  --muted: #7a7268;
-  --line: #e0d8cc;
-  --brand: #c43b28;
-  --brand-dark: #a32f1f;
-  --brand-soft: #f8e6e2;
-  --ink: #14110f;
-  --ok: #0e8f52;
-  --ok-soft: #e4f4eb;
-  --warn: #b87512;
-  --warn-soft: #f8eedc;
-  --danger: #c23434;
-  --danger-soft: #f8e6e6;
-  --sidebar: #161311;
-  --sidebar-text: #c9c0b5;
-  --radius: 12px;
-  --shadow: 0 1px 0 rgba(28, 25, 22, .04), 0 10px 28px rgba(28, 25, 22, .06);
-  --font: "Source Han Sans SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
-  --font-display: "Source Han Serif SC", "Noto Serif SC", "Songti SC", "SimSun", serif;
+  --p: 177 36% 16%;
+  --pc: 80 14% 96%;
+  --s: 160 12% 48%;
+  --sc: 120 2% 9%;
+  --a: 48 10% 56%;
+  --ac: 120 2% 9%;
+  --n: 120 2% 9%;
+  --nc: 80 14% 93%;
+  --b1: 80 20% 98%;
+  --b2: 80 14% 93%;
+  --b3: 80 8% 86%;
+  --bc: 120 2% 9%;
+  --in: 214 90% 56%;
+  --su: 152 62% 36%;
+  --wa: 38 92% 42%;
+  --er: 0 72% 48%;
+
+  --primary: hsl(var(--p));
+  --primary-content: hsl(var(--pc));
+  --secondary: hsl(var(--s));
+  --accent: hsl(var(--a));
+  --neutral: hsl(var(--n));
+  --base-100: hsl(var(--b1));
+  --base-200: hsl(var(--b2));
+  --base-300: hsl(var(--b3));
+  --base-content: hsl(var(--bc));
+
+  --bg: var(--base-200);
+  --bg-deep: var(--base-300);
+  --card: var(--base-100);
+  --text: var(--base-content);
+  --muted: #6e7774;
+  --line: #d8ddd6;
+  --brand: #173130;
+  --brand-dark: #0f2423;
+  --brand-soft: #e4ece8;
+  --ink: #171817;
+  --ok: hsl(var(--su));
+  --ok-soft: #e2f5eb;
+  --warn: hsl(var(--wa));
+  --warn-soft: #fff3d6;
+  --danger: hsl(var(--er));
+  --danger-soft: #fde8e8;
+  --info: hsl(var(--in));
+  --info-soft: #e7f0fe;
+  --sidebar: #171817;
+  --sidebar-text: #b4b9b6;
+  --radius: 16px;
+  --shadow: 0 1px 2px rgba(23, 24, 23, .04), 0 18px 40px rgba(23, 24, 23, .06);
+  --shadow-lg: 0 30px 70px rgba(23, 24, 23, .10);
+  --grad-brand: linear-gradient(180deg, #1c3a38 0%, #173130 100%);
+  --grad-aurora: radial-gradient(ellipse 70% 50% at 10% 0%, rgba(131, 153, 146, .28), transparent 55%),
+                 radial-gradient(ellipse 50% 40% at 90% 100%, rgba(153, 147, 131, .18), transparent 50%);
+
+  --font: "Noto Sans SC", "Plus Jakarta Sans", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-display: "Noto Serif SC", "Syne", "Noto Sans SC", serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --num: var(--font-mono);
 }

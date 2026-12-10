@@ -2,12 +2,12 @@
 import { shortDate } from './format.js';
 
 const C = {
-  brand: '#c43b28',
-  blue: '#3d6fd8',
-  green: '#0e8f52',
-  amber: '#c48a1a',
-  grid: '#ebe6df',
-  text: '#8a8178',
+  brand: '#0a6ebd',
+  blue: '#1ec8e8',
+  green: '#1f8f5f',
+  amber: '#c48a12',
+  grid: '#d5e0ee',
+  text: '#5a6f86',
 };
 
 function esc(s) {

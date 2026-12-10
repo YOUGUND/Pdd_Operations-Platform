@@ -3,23 +3,28 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>中极圆多店运营中台</title>
-<link rel="stylesheet" href="/css/tokens.css?v=20261210d">
-<link rel="stylesheet" href="/css/app.css?v=20261210d">
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23c43b28'/><text x='16' y='22' font-size='14' text-anchor='middle' fill='white' font-family='serif'>圆</text></svg>">
+<title>中极圆 · 企业运营中台</title>
+<link rel="icon" type="image/png" href="/favicon.png">
+<link rel="apple-touch-icon" href="/img/logo.png">
+<link rel="stylesheet" href="/css/tokens.css?v=20261211b">
+<link rel="stylesheet" href="/css/app.css?v=20261211b">
+<link rel="stylesheet" href="/css/daisy-kit.css?v=20261211b">
 </head>
 <body>
 <div id="app">
-  <div style="min-height:100vh;display:grid;place-items:center;font:14px/1.5 system-ui;color:#7a7268;background:#f3efe8">
-    正在加载中极圆运营中台…
+  <div style="min-height:100vh;display:grid;place-items:center;font:14px/1.5 'Noto Sans SC',system-ui;color:#6e7774;background:#eef0ec">
+    <div style="text-align:center">
+      <img src="/img/logo-sm.png" alt="" width="56" height="56" style="margin-bottom:12px;filter:drop-shadow(0 8px 20px rgba(23,49,48,.18))">
+      <div>正在加载中极圆运营中台…</div>
+    </div>
   </div>
 </div>
 <script>
 (function () {
   function loadApp() {
-    import('/js/main.js?v=20261210d').catch(function (e) {
+    import('/js/main.js?v=20261211b').catch(function (e) {
       document.getElementById('app').innerHTML =
-        '<div style="padding:40px;font:14px system-ui;color:#c23434">前端加载失败：' + e +
+        '<div style="padding:40px;font:14px system-ui;color:#c81e1e">前端加载失败：' + e +
         '<br>可运行 python tools/download_vue.py 后刷新</div>';
     });
   }
@@ -30,7 +35,7 @@
     s.onerror = function () {
       if (fallback) loadVue(fallback, null);
       else document.getElementById('app').innerHTML =
-        '<div style="padding:40px;font:14px system-ui;color:#c23434">无法加载 Vue。请联网或运行 python tools/download_vue.py</div>';
+        '<div style="padding:40px;font:14px system-ui;color:#c81e1e">无法加载 Vue。请联网或运行 python tools/download_vue.py</div>';
     };
     document.head.appendChild(s);
   }

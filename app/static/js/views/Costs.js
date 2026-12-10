@@ -1,7 +1,8 @@
-﻿import { ref, onMounted, inject } from '../vue-api.js';
+﻿import { ref, inject } from '../vue-api.js';
 import { api, readCsvText } from '../api.js';
 import { state, queryString } from '../store.js';
 import { money, num, monthDefault } from '../format.js';
+import { useDataLoad } from '../refresh.js';
 
 export default {
   name: 'CostsView',
@@ -18,8 +19,8 @@ export default {
       rent: '', labor: '', warehouse: '', other: '', min_qty: '', note: '',
     });
 
-    async function load() {
-      loading.value = true;
+    async function load({ soft = false } = {}) {
+      if (!soft || !data.value) loading.value = true;
       try {
         state.costKw = kw.value.trim();
         const q = queryString() + (kw.value.trim() ? '&q=' + encodeURIComponent(kw.value.trim()) : '');
@@ -91,7 +92,7 @@ export default {
       } catch (e) { toast(e.message, 'error'); }
     }
 
-    onMounted(load);
+    useDataLoad(load);
     return {
       loading, data, overhead, kw, form, fileInput, state, money, num,
       load, importCsv, jstSync, saveOh, delOh,
@@ -119,16 +120,18 @@ export default {
         <div class="kpi-card"><div class="kpi-label">最低毛利率</div><div class="kpi-value">{{ (data.params.min_margin * 100).toFixed(0) }}<span class="unit">%</span></div></div>
         <div class="kpi-card"><div class="kpi-label">平台费率</div><div class="kpi-value">{{ (data.params.fee_rate * 100).toFixed(2) }}<span class="unit">%</span></div></div>
       </div>
-      <p class="note" style="margin-bottom:12px">保本 ROI = 到手价 ÷ 单件毛利。CSV 只需「商家编码 + 成本价」。</p>
+      <p class="note" style="margin-bottom:12px">到手价按规格拼单价；保本 ROI = 到手价 ÷ 单件毛利。CSV 只需「商家编码 + 成本价」。</p>
       <div class="table-wrap"><table>
         <thead><tr><th>SKU</th><th>商品</th><th class="num">成本</th><th class="num">到手价</th><th class="num">毛利</th><th class="num">毛利率</th><th class="num">保本 ROI</th><th class="num">目标价</th><th class="num">保底价</th><th>关联</th></tr></thead>
         <tbody>
           <tr v-if="!data.rows.length"><td colspan="10" class="empty">还没有成本数据</td></tr>
-          <tr v-for="r in data.rows" :key="r.sku_code + (r.shop_id||'')">
-            <td class="code">{{ r.sku_code }}</td>
+          <tr v-for="r in data.rows" :key="r.id || (r.sku_code + ':' + (r.goods_id||''))">
+            <td class="code">{{ r.sku_code }}
+              <div class="muted small" v-if="r.sku_name && r.sku_name !== r.sku_code">{{ r.sku_name }}</div>
+            </td>
             <td style="max-width:240px">
               <div style="overflow:hidden;text-overflow:ellipsis">{{ r.goods_name || r.sku_name }}</div>
-              <div class="muted small">{{ r.shop_name || '未关联店铺' }}</div>
+              <div class="muted small">{{ r.shop_name || '未关联店铺' }}<span v-if="r.goods_id"> · {{ r.goods_id }}</span></div>
             </td>
             <td class="num">{{ money(r.cost_price) }}<div class="muted small">+{{ money(r.pack_cost) }} +{{ money(r.ship_cost) }}</div></td>
             <td class="num">{{ r.price ? money(r.price) : '—' }}</td>

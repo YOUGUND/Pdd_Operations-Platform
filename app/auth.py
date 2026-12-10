@@ -121,6 +121,18 @@ def change_password(user_id: int, old: str, new: str) -> tuple[bool, str]:
         (hash_password(new), user_id),
     )
     db.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+    path = os.path.join(db.DATA_DIR, "初始密码.txt")
+    try:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(
+                "电商中台管理员账号\n"
+                "--------------------\n"
+                f"用户名：{user['username']}\n"
+                f"密码：{new}\n\n"
+                "此文件在「设置 → 修改密码」后会同步更新。\n"
+            )
+    except OSError:
+        pass
     return True, "密码已更新，请重新登录"
 
 
